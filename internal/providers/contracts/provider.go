@@ -1,15 +1,40 @@
 //go:generate mockgen -source=$GOFILE -destination=mocks.go -package=contracts
 package contracts
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var (
+	// ErrInvalidCreateRequest indicates that a provider rejected create request fields.
+	ErrInvalidCreateRequest = errors.New("invalid create secret request")
+	// ErrSecretAlreadyExists indicates that create would replace an existing secret or key.
+	ErrSecretAlreadyExists = errors.New("secret already exists")
+	// ErrCreateConflict indicates that concurrent provider changes prevented a safe create.
+	ErrCreateConflict = errors.New("concurrent secret creation conflict")
+)
 
 type Provider interface {
 	// Definition returns human-readable provider definition.
 	Definition() ProviderDefinition
+	// CreateSecret creates a new secret in the configured synchronization scope.
+	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
 	// GetSecretPayload retrieves latest secret payload by provider path returned from ListSecrets.
 	GetSecretPayload(ctx context.Context, path string) ([]byte, error)
 	// ListSecrets lists secret metadata, validating grouped payloads when required by the provider.
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
+}
+
+type CreateSecretRequest struct {
+	// Path is the provider-relative path within the synchronization scope.
+	Path string
+	// Value is the secret payload.
+	Value []byte
+	// Key is the Vault KV document key and must be empty for Cloud.ru.
+	Key string
+	// Description is the Cloud.ru secret description and must be empty for Vault.
+	Description string
 }
 
 type Secret struct {
@@ -23,6 +48,8 @@ type Secret struct {
 	Description string
 	// Labels contains provider metadata to attach to the Docker secret.
 	Labels map[string]string
+	// WebURL points to the secret in the provider management UI and is populated only on creation.
+	WebURL string
 }
 
 type ProviderDefinition struct {

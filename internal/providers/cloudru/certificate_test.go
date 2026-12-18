@@ -175,14 +175,14 @@ func TestProviderCertificateSource(t *testing.T) {
 			defer server.Close()
 			client, err := certificateapi.NewClient(server.URL, server.Client(), func(context.Context) (string, error) { return "token", nil })
 			require.NoError(t, err)
-			secretClient := NewMocksecretService(gomock.NewController(t))
+			secretClient := NewMocksecretServiceClient(gomock.NewController(t))
 			ordinary := &v2.Secret{Path: "password", Versions: []*v2.SecretVersion{{Id: 1, State: v2.VersionState_ENABLED}}}
 			if tt.collision {
 				ordinary.Path = "certs-domain.com-crt"
 			}
 			secretClient.EXPECT().Search(gomock.Any(), &v2.SearchSecretRequest{ProjectId: "project-id", Depth: -1}).Return(
 				&v2.SearchSecretResponse{Secrets: []*v2.Secret{ordinary}}, nil)
-			p := &Provider{cfg: Config{ProjectID: "project-id"}, secretManager: secretClient, certificateManager: client}
+			p := &Provider{cfg: Config{ProjectID: "project-id"}, secretService: secretClient, certificateManager: client}
 			p.cfg.CertificateManager.Enabled = tt.enabled
 			secrets, err := p.ListSecrets(t.Context())
 			if tt.broken || tt.collision || tt.versionMismatch {
