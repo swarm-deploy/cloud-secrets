@@ -314,15 +314,19 @@ func TestLoadCertificateVersionFallback(t *testing.T) {
 			current := certificateFixture(t, []string{"current.test"}, "")
 			future := certificateFixtureAt(t, []string{"future.test"}, "", time.Now().Add(time.Hour))
 			future.Version.ID = "10"
+			expired := certificateFixtureAt(t, []string{"expired.test"}, "", time.Now().Add(-72*time.Hour))
+			expired.Version.ID = "9"
+			expired.Version.ExpiresAt = ""
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var response any
 				switch r.URL.Path {
 				case "/v1/certificate/cert-id/versions":
 					version := current.Version
+					version.ExpiresAt = ""
 					if tt.omitPEM {
 						version.ServerCertificate = ""
 					}
-					response = map[string]any{"versions": []certificateapi.Version{version, future.Version}}
+					response = map[string]any{"versions": []certificateapi.Version{version, future.Version, expired.Version}}
 				case "/v1/certificate/cert-id/version/7":
 					assert.True(t, tt.omitPEM)
 					response = current.Version
@@ -339,6 +343,7 @@ func TestLoadCertificateVersionFallback(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "cert-id-7", got.VersionID)
 			assert.Equal(t, "current.test", got.Labels["certificate.domains"])
+			assert.Equal(t, current.Version.ExpiresAt, got.Labels["certificate.expires_at"])
 		})
 	}
 }

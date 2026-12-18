@@ -153,12 +153,15 @@ func activeCertificateVersions(versions []certificateapi.Version, now time.Time)
 		if !usableCertificateVersion(version) {
 			continue
 		}
-		expiresAt, err := time.Parse(time.RFC3339, version.ExpiresAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse certificate version expiration: %w", err)
-		}
-		if !expiresAt.After(now) {
-			continue
+		// ListVersions can omit expiresAt. The leaf's NotAfter is always checked before selection.
+		if version.ExpiresAt != "" {
+			expiresAt, err := time.Parse(time.RFC3339, version.ExpiresAt)
+			if err != nil {
+				return nil, fmt.Errorf("parse certificate version expiration: %w", err)
+			}
+			if !expiresAt.After(now) {
+				continue
+			}
 		}
 		id, err := strconv.ParseUint(version.ID.String(), 10, 64)
 		if err != nil || id == 0 {
