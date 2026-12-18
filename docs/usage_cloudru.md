@@ -1,6 +1,7 @@
-# Использование с Cloud.ru Secret Manager
+# Использование с Cloud.ru
 
-[Документация по сервису Cloud.ru Secret Manager](https://cloud.ru/docs/scsm/ug/index)
+По умолчанию cloud-secrets синхронизирует секреты из [Secret Manager](https://cloud.ru/docs/scsm/ug/index)
+с Docker Swarm. Дополнительно можно [подключить сертификаты](#certificate-manager) из того же проекта.
 
 <details>
   <summary>docker-compose.yaml</summary>
@@ -10,7 +11,7 @@ version: '3.8'
 
 services:
   cloud-secrets:
-    image: swarmdeployorg/cloud-secrets:v0.4.0
+    image: swarmdeployorg/cloud-secrets:<version>
     volumes:
       - "/var/run/docker.sock:/var/run/docker.sock:ro"
     environment:
@@ -19,8 +20,10 @@ services:
       - CLOUDRU_PROJECT_ID=<uuid>
       - CLOUDRU_IAM_CLIENT_ID=/var/run/secrets/iam_id
       - CLOUDRU_IAM_CLIENT_SECRET=/var/run/secrets/iam_secret
-      - CLOUDRU_ROOT_FOLDER=""
+      - CLOUDRU_ROOT_FOLDER=
       - CLOUDRU_ROOT_FOLDER_OMIT_PREFIX=false
+      # Дополнительно синхронизировать сертификаты проекта (по умолчанию false).
+      - CLOUDRU_CERTIFICATE_MANAGER_ENABLED=false
       # Удаляет только managed secrets, которых больше нет в Cloud.ru
       # и которые не используются ни одним сервисом.
       - CS_CLEANUP_ORPHANED=true
@@ -42,11 +45,11 @@ secrets:
 ```
 </details>
 
-&raquo; &nbsp;1. Скопировать файл `docker-compose.yaml`
+&raquo; &nbsp;1. Скопировать файл `docker-compose.yaml` и заменить `<version>` на [версию cloud-secrets](https://github.com/swarm-deploy/cloud-secrets/releases).
 
 &raquo; &nbsp;2. Заполнить ID проекта в переменной `CLOUDRU_PROJECT_ID`.
 
-Опционально можно ограничить синхронизацию одной папкой и ее дочерними папками:
+В Secret Manager можно ограничить синхронизацию одной папкой и её подпапками.
 
 - `CLOUDRU_ROOT_FOLDER=prod/apps` ограничивает поиск секретов указанной папкой.
 - `CLOUDRU_ROOT_FOLDER_OMIT_PREFIX=true` убирает префикс `prod/apps/` из имен секретов в Docker Swarm.
@@ -82,3 +85,41 @@ docker secret create iam_secret ./iam_secret
 docker stack deploy -c docker-compose.yaml cloud-secrets --detach=false
 ```
 </details>
+
+## Certificate Manager
+
+Назначьте тому же сервисному аккаунту [роль `ccm.user`](https://cloud.ru/docs/certificate-manager/ug/topics/access)
+и установите `CLOUDRU_CERTIFICATE_MANAGER_ENABLED=true`. Синхронизация охватывает
+все активные сертификаты проекта независимо от `CLOUDRU_ROOT_FOLDER`.
+
+Для каждого сертификата cloud-secrets создаёт один Docker Secret с префиксом
+`certs-` и именем сертификата в нижнем регистре. Например, `Production-Web`
+станет `certs-production-web`.
+
+В имени сертификата допустимы латинские буквы, цифры и символы `.`, `_`, `-`.
+Длина имени — от 1 до 58 символов. Последним символом должна быть буква или цифра.
+Если имя не подходит, cloud-secrets пропускает только этот сертификат и пишет причину
+в лог. Синхронизация останавливается, если имена двух секретов совпадают без учёта
+регистра. Это правило также защищает существующий секрет в Swarm от замены
+сертификатом с тем же именем и наоборот.
+
+### Подключение к Nginx
+
+Сертификат сервера, промежуточные сертификаты (если есть) и приватный ключ
+хранятся в одном PEM-файле. Подключите секрет к сервису Nginx и укажите один путь
+для обеих директив.
+
+```nginx
+ssl_certificate     /run/secrets/certs-production-web;
+ssl_certificate_key /run/secrets/certs-production-web;
+```
+
+### Ротация и переименование
+
+Cloud-secrets выбирает последнюю включённую версию с действующим
+сертификатом. При смене версии имя секрета сохраняется. Ротация может вызвать
+два обновления сервиса.
+
+Если после переименования изменилось имя секрета, обновите ссылку в манифесте
+сервиса. Старый секрет больше не обновляется. При `CS_CLEANUP_ORPHANED=true`
+cloud-secrets может удалить его, если он больше не используется.

@@ -13,7 +13,7 @@ import (
 )
 
 type iamInterceptor struct {
-	iamClient iamAuthV1.AuthServiceClient
+	iamClient iamTokenClient
 
 	mu                   sync.Mutex
 	accessToken          string

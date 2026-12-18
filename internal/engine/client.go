@@ -30,20 +30,30 @@ type Client interface {
 }
 
 type CreatingSecret struct {
-	Path        string
-	Value       []byte
+	// Labels contains provider metadata; internal reconciliation labels take precedence.
+	Labels map[string]string
+	// Path is the logical Docker secret name.
+	Path string
+	// Value is the secret payload.
+	Value []byte
+	// Description is the external secret description.
 	Description string
-
-	ExternalPath      string
+	// ExternalPath identifies the secret in its provider.
+	ExternalPath string
+	// ExternalVersionID identifies the synchronized provider version.
 	ExternalVersionID string
 }
 
 type CreatingSecretVersion struct {
-	Path        string
+	// Labels contains provider metadata; internal reconciliation labels take precedence.
+	Labels map[string]string
+	// Path is the temporary versioned Docker secret name.
+	Path string
+	// Description is the external secret description.
 	Description string
-
+	// ExternalID identifies the synchronized provider version.
 	ExternalID string
-
+	// Value is the secret payload.
 	Value []byte
 }
 
@@ -66,8 +76,17 @@ type ExistingSecret struct {
 }
 
 type ExistingSecretVersion struct {
+	// Type identifies the payload kind recorded on this Docker secret.
+	Type string
+	// ID identifies the Docker secret.
 	ID string
-
+	// Name is the actual Docker name, including any generated version suffix.
+	Name string
+	// ExternalPath identifies the provider object for this version.
+	ExternalPath string
+	// Managed indicates that cloud-secrets created this version.
+	Managed bool
+	// ExternalID identifies the synchronized provider version.
 	ExternalID string
 
 	updatedAt time.Time

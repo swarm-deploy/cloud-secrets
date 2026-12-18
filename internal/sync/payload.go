@@ -25,26 +25,27 @@ type syncPayload struct {
 
 type ServiceTask struct {
 	Service swarm.Service
-	Secrets map[string]updatingServiceSecret
+	Secrets map[string]engine.CreatedSecretVersion
 }
 
 type UpdatedSecret struct {
-	Path         string
-	Value        []byte
-	Description  string
+	// Labels contains provider metadata to preserve when restoring the parent secret.
+	Labels map[string]string
+	// Path is the logical Docker secret name to restore.
+	Path string
+	// Value is the validated payload of the new version.
+	Value []byte
+	// Description is the external secret description.
+	Description string
+	// ExternalPath identifies the secret in its provider.
 	ExternalPath string
-
+	// ExternalID identifies the synchronized provider version.
 	ExternalID string
 }
 
 type SecretVersionRemoval struct {
 	Secret       *engine.ExistingSecret
 	RemoveParent bool
-}
-
-type updatingServiceSecret struct {
-	Name string
-	ID   string
 }
 
 func (p *syncPayload) hasPendingChanges() bool {

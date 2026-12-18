@@ -24,10 +24,34 @@ jobs:
       - name: Build Docker Images
         run: docker build . -t swarmdeployorg/cloud-secrets:local
 
-      - name: Run Tests
+      - name: Run Swarm E2E tests
         env:
           CS_E2E: 1
-        run: go test ./e2e/...
+        run: go test -count=1 -skip '^TestCloudRU' ./e2e/...
+
+      - name: Run Cloud.ru Secret Manager and Certificate Manager E2E
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CS_E2E: 1
+          CLOUDRU_PROJECT_ID: ${{ secrets.CLOUDRU_PROJECT_ID }}
+          CLOUDRU_IAM_CLIENT_ID: ${{ secrets.CLOUDRU_IAM_CLIENT_ID }}
+          CLOUDRU_IAM_CLIENT_SECRET: ${{ secrets.CLOUDRU_IAM_CLIENT_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDRU_PROJECT_ID" || -z "$CLOUDRU_IAM_CLIENT_ID" || -z "$CLOUDRU_IAM_CLIENT_SECRET" ]]; then
+            echo "::notice::Skipping Cloud.ru E2E because the required secrets are unavailable"
+            exit 0
+          fi
+
+          umask 077
+          credentials="$(mktemp -d "$RUNNER_TEMP/cloudru.XXXXXXXX")"
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s' "$CLOUDRU_IAM_CLIENT_ID" > "$credentials/id"
+          printf '%s' "$CLOUDRU_IAM_CLIENT_SECRET" > "$credentials/secret"
+          export CLOUDRU_IAM_CLIENT_ID="$credentials/id"
+          export CLOUDRU_IAM_CLIENT_SECRET="$credentials/secret"
+          go test -count=1 -v -run '^TestCloudRU' ./e2e/...
 
       - name: Clean up Swarm
         if: always()

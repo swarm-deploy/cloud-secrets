@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -59,13 +60,13 @@ func (c *DockerClient) CreateSecretVersion(
 		Spec: swarm.SecretSpec{
 			Annotations: swarm.Annotations{
 				Name: version.Path,
-				Labels: map[string]string{
+				Labels: secretLabels(version.Labels, map[string]string{
 					"logical_path":        secret.Path,
 					"external_path":       secret.ExternalPath,
 					"external_version_id": version.ExternalID,
 					"description":         version.Description,
 					managedLabel:          "true",
-				},
+				}),
 			},
 			Data: version.Value,
 		},
@@ -90,13 +91,13 @@ func (c *DockerClient) CreateSecret(ctx context.Context, spec CreatingSecret) er
 		Spec: swarm.SecretSpec{
 			Annotations: swarm.Annotations{
 				Name: spec.Path,
-				Labels: map[string]string{
+				Labels: secretLabels(spec.Labels, map[string]string{
 					"logical_path":        spec.Path,
 					"external_path":       spec.ExternalPath,
 					"external_version_id": spec.ExternalVersionID,
 					"description":         spec.Description,
 					managedLabel:          "true",
-				},
+				}),
 			},
 			Data: spec.Value,
 		},
@@ -151,23 +152,14 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
+		version := existingVersion(secret)
 		secretsMap[path] = &ExistingSecret{
-			ID:           secret.ID,
-			Path:         path,
-			ExternalPath: c.getLabel(secret.Spec.Labels, "external_path"),
-			Managed:      secret.Spec.Labels[managedLabel] == "true",
-			Versions: []ExistingSecretVersion{
-				{
-					ID:         secret.ID,
-					ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-					updatedAt:  secret.UpdatedAt,
-				},
-			},
-			latestVersion: ExistingSecretVersion{
-				ID:         secret.ID,
-				ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-				updatedAt:  secret.UpdatedAt,
-			},
+			ID:            secret.ID,
+			Path:          path,
+			ExternalPath:  version.ExternalPath,
+			Managed:       version.Managed,
+			Versions:      []ExistingSecretVersion{version},
+			latestVersion: version,
 		}
 	}
 
@@ -184,14 +176,9 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
-		version := ExistingSecretVersion{
-			ID:         secret.ID,
-			ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-			updatedAt:  secret.UpdatedAt,
-		}
-
+		version := existingVersion(secret)
 		parent.Versions = append(parent.Versions, version)
-		parent.Managed = parent.Managed || secret.Spec.Labels[managedLabel] == "true"
+		parent.Managed = parent.Managed || version.Managed
 
 		if secret.UpdatedAt.After(parent.latestVersion.updatedAt) {
 			parent.latestVersion = version
@@ -199,6 +186,18 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 	}
 
 	return secretsMap, nil
+}
+
+func existingVersion(secret swarm.Secret) ExistingSecretVersion {
+	return ExistingSecretVersion{
+		ID:           secret.ID,
+		Name:         secret.Spec.Name,
+		Type:         secret.Spec.Labels["type"],
+		Managed:      secret.Spec.Labels[managedLabel] == "true",
+		ExternalPath: secret.Spec.Labels["external_path"],
+		ExternalID:   secret.Spec.Labels["external_version_id"],
+		updatedAt:    secret.UpdatedAt,
+	}
 }
 
 func (c *DockerClient) getLabel(labels map[string]string, key string) string {
@@ -221,4 +220,14 @@ func (v *ExistingSecret) LatestVersion() ExistingSecretVersion {
 	}
 
 	return v.latestVersion
+}
+
+// The caller owns internal. Provider metadata cannot override reconciliation labels.
+func secretLabels(provider, internal map[string]string) map[string]string {
+	for key, value := range provider {
+		if _, reserved := internal[key]; !reserved && !strings.HasPrefix(key, "cloud-secrets.") {
+			internal[key] = value
+		}
+	}
+	return internal
 }

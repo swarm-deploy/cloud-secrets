@@ -10,7 +10,7 @@ import (
 func TestProvider_mapSecret_PreservesDescription(t *testing.T) {
 	t.Parallel()
 
-	provider := Provider{}
+	provider := secretProvider{}
 	mapped, err := provider.mapSecret(&v2.Secret{
 		Path:        "prod/db/password",
 		Description: "Database password",

@@ -20,9 +20,9 @@ type Provider interface {
 	Definition() ProviderDefinition
 	// CreateSecret creates a new secret in the configured synchronization scope.
 	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
-	// GetSecretPayload retrieves latest secret payload by provider path returned from ListSecrets.
-	GetSecretPayload(ctx context.Context, path string) ([]byte, error)
-	// ListSecrets lists secret metadata without loading payload.
+	// GetSecretPayload retrieves the payload for a secret returned by ListSecrets.
+	GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error)
+	// ListSecrets lists secret metadata, validating grouped payloads when required by the provider.
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
 }
 
@@ -46,6 +46,8 @@ type Secret struct {
 	FullPath string
 	// Description is the external secret description.
 	Description string
+	// Labels contains provider metadata to attach to the Docker secret.
+	Labels map[string]string
 	// WebURL points to the secret in the provider management UI and is populated only on creation.
 	WebURL string
 }
