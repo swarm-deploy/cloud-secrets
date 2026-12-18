@@ -45,6 +45,19 @@ Run end-to-end tests:
 make e2e
 ```
 
+### Cloud.ru end-to-end tests
+
+Use a test project with `scsm.admin` for Secret Manager and `ccm.admin` for Certificate Manager.
+Set `CLOUDRU_PROJECT_ID` and point `CLOUDRU_IAM_CLIENT_ID` and `CLOUDRU_IAM_CLIENT_SECRET`
+to credential files. The tests skip if any of these variables are missing.
+
+```bash
+go test -count=1 -v -run '^TestCloudRU' ./e2e
+```
+
+The tests create, rotate and delete a secret and a certificate in Cloud.ru.
+Set `CS_E2E=1` on a Swarm manager to also check creation, unchanged sync and rotation in Docker.
+
 ## Pull Requests
 
 Please keep pull requests focused on a single logical change.
