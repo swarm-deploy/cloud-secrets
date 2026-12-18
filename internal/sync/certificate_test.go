@@ -17,16 +17,16 @@ import (
 func TestCertificateRotation(t *testing.T) {
 	t.Parallel()
 	const path = "certs-production-web"
-	const externalPath = "certificate-manager/cert-id"
-	const versionID = "cert-id-2"
-	const temporaryName = path + "-" + versionID
+	const oldPath = "certificate-manager/cert-id"
 
 	for _, tt := range []struct {
 		name       string
+		recreate   bool
 		resume     bool
 		payloadErr error
 	}{
 		{name: "rotate"},
+		{name: "recreate with the same name and version number but a new certificate ID", recreate: true},
 		{name: "resume after creating the temporary secret", resume: true},
 		{name: "retrieval failure leaves service unchanged", payloadErr: errors.New("bundle unavailable")},
 	} {
@@ -39,9 +39,16 @@ func TestCertificateRotation(t *testing.T) {
 			s := NewSynchronizer(docker, provider, group.Secrets, false, secretname.FolderDelimiterDash)
 			labels := map[string]string{"type": "certificate", "certificate.domains": "domain.com", "expires_at": "2030-01-01T00:00:00Z"}
 			bundle := []byte("PEM bundle")
+			externalPath, versionID := oldPath, "cert-id-2"
+			if tt.recreate {
+				externalPath, versionID = "certificate-manager/new-id", "new-id-1"
+			}
+			temporaryName := path + "-" + versionID
 			external := map[string]contracts.Secret{path: {Path: path, FullPath: externalPath, VersionID: versionID, Labels: labels}}
-			parent := engine.ExistingSecret{ID: "old", Path: path, ExternalPath: externalPath, Managed: true,
-				Versions: []engine.ExistingSecretVersion{{ID: "old", Type: "certificate", ExternalID: "cert-id-1"}}}
+			parent := engine.ExistingSecret{ID: "old", Path: path, ExternalPath: oldPath, Managed: true,
+				Versions: []engine.ExistingSecretVersion{{
+					ID: "old", Type: "certificate", ExternalID: "cert-id-1", ExternalPath: oldPath, Managed: true,
+				}}}
 			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
 			if tt.resume {
 				staged.Name = "084b93db-c007-4801-901b-8227d44f357c"
@@ -64,7 +71,9 @@ func TestCertificateRotation(t *testing.T) {
 				return
 			}
 			if !tt.resume {
-				docker.EXPECT().CreateSecretVersion(gomock.Any(), parent, engine.CreatingSecretVersion{
+				source := parent
+				source.ExternalPath = externalPath
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), source, engine.CreatingSecretVersion{
 					Path: temporaryName, ExternalID: versionID, Value: bundle, Labels: labels,
 				}).Return(engine.CreatedSecretVersion{ID: staged.ID, Name: staged.Name}, nil)
 			}
@@ -81,7 +90,7 @@ func TestCertificateRotation(t *testing.T) {
 
 			// The following sync moves the service back to the restored logical name.
 			restored := engine.ExistingSecret{ID: "restored", Path: path, ExternalPath: externalPath, Managed: true,
-				Versions: []engine.ExistingSecretVersion{{ID: "restored", Type: "certificate", ExternalID: versionID}, staged}}
+				Versions: []engine.ExistingSecretVersion{{ID: "restored", Type: "certificate", ExternalID: versionID, ExternalPath: externalPath}, staged}}
 			docker.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{service(staged.Name, staged.ID)}, nil)
 			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &restored}, nil)
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
