@@ -57,9 +57,7 @@ func testVault(t *testing.T, setupAuth vaultAuthSetup) {
 		versionID := f.createVaultSecret(t, "test-value")
 		syncResponse := f.sync(t)
 		require.Equal(t, uint32(1), syncResponse.GetCreated())
-		syncedSecret := f.docker.Secret().Wait(f.ctx, t, versionID, dockerSecretLabelMatcher)
-
-		f.docker.Secret().AssertSecretValue(ctx, t, syncedSecret, "test-value")
+		f.checkParentSecret(t, versionID, "test-value")
 	})
 
 	t.Run("update secret and sync new Docker version", func(t *testing.T) {
@@ -69,15 +67,12 @@ func testVault(t *testing.T, setupAuth vaultAuthSetup) {
 
 		initialVersionID := f.createVaultSecret(t, "test-value")
 		f.sync(t)
-		syncedSecret := f.docker.Secret().Wait(f.ctx, t, initialVersionID, dockerSecretLabelMatcher)
-
-		f.docker.Secret().AssertSecretValue(ctx, t, syncedSecret, "test-value")
+		f.checkParentSecret(t, initialVersionID, "test-value")
 
 		updatedVersionID := f.createVaultSecret(t, "new-value")
 		syncResponse := f.sync(t)
 		require.Equal(t, uint32(1), syncResponse.GetUpdated())
-		updatedSecret := f.docker.Secret().Wait(f.ctx, t, updatedVersionID, dockerSecretLabelMatcher)
-		f.docker.Secret().AssertSecretValue(ctx, t, updatedSecret, "new-value")
+		f.checkParentSecret(t, updatedVersionID, "new-value")
 	})
 
 	t.Run("get integration info after successful sync", func(t *testing.T) {
@@ -428,10 +423,19 @@ func (e *vaultEnv) sync(t *testing.T) *grpcapi.SyncResponse {
 	return response
 }
 
-func dockerSecretLabelMatcher(labels map[string]string) bool {
-	return labels["logical_path"] == dockerSecretName &&
-		labels["external_path"] == vaultSecretPath+"/"+vaultSecretKey &&
-		labels["type"] == "secret" && labels["cloud-secrets.secret.managed"] == "true"
+func (e *vaultEnv) checkParentSecret(t *testing.T, versionID, value string) {
+	t.Helper()
+
+	secret, err := e.docker.Secret().GetSecret(e.ctx, dockerSecretName)
+	require.NoError(t, err)
+	require.Subset(t, secret.Spec.Labels, map[string]string{
+		"logical_path":                 dockerSecretName,
+		"external_path":                vaultSecretPath + "/" + vaultSecretKey,
+		"external_version_id":          versionID,
+		"type":                         "secret",
+		"cloud-secrets.secret.managed": "true",
+	})
+	e.docker.Secret().AssertSecretValue(e.ctx, t, secret, value)
 }
 
 func (e *vaultEnv) cleanupScenario(t *testing.T) {

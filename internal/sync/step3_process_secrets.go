@@ -105,8 +105,14 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 	var target engine.CreatedSecretVersion
 	obsolete := *swarmSecret
 	staged := slices.IndexFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
-		return v.Managed && v.ID != swarmSecret.ID &&
-			v.ExternalPath == externalSecret.FullPath && v.ExternalID == externalSecret.VersionID
+		if !v.Managed || v.ID == swarmSecret.ID || v.ExternalID != externalSecret.VersionID {
+			return false
+		}
+		if v.ExternalPath == externalSecret.FullPath {
+			return true
+		}
+		// Before the upgrade, Vault omitted the path on both the parent and its temporary version.
+		return v.ExternalPath == "" && swarmSecret.ExternalPath == "" && s.secretProvider.Definition().LegacyEmptyExternalPath
 	})
 	if staged >= 0 {
 		// Resume with the actual Docker name, which may be a generated UUID.

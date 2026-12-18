@@ -25,6 +25,7 @@ func TestProvider_Definition(t *testing.T) {
 	definition := provider.Definition()
 
 	assert.Equal(t, "HashiCorp Vault", definition.Name)
+	assert.True(t, definition.LegacyEmptyExternalPath)
 	assert.Equal(t, "https://developer.hashicorp.com/vault/docs", definition.Links.Doc)
 	assert.Empty(t, definition.Links.Manager)
 }

@@ -16,7 +16,7 @@ var (
 )
 
 type Provider interface {
-	// Definition returns human-readable provider definition.
+	// Definition returns provider metadata.
 	Definition() ProviderDefinition
 	// CreateSecret creates a new secret in the configured synchronization scope.
 	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
@@ -53,6 +53,8 @@ type Secret struct {
 }
 
 type ProviderDefinition struct {
+	// LegacyEmptyExternalPath indicates that older versions omitted the provider path during rotation.
+	LegacyEmptyExternalPath bool
 	// Name is the human-readable provider name.
 	Name string
 	// Links contains provider navigation links.

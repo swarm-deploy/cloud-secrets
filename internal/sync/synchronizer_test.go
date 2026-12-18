@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 
@@ -690,4 +691,60 @@ func TestVaultNameCollisionReportsBothPaths(t *testing.T) {
 	require.ErrorContains(t, err, "prod/api-token")
 	assert.ErrorContains(t, err, "prod-api/token")
 	assert.ErrorContains(t, err, "prod-api-token")
+}
+
+func TestResumeInterruptedRotation(t *testing.T) {
+	t.Parallel()
+	const path = "prod/db/password"
+	const name = "prod-db-password"
+	for _, tt := range []struct {
+		name       string
+		stagedPath string
+		legacy     bool
+		resume     bool
+	}{
+		{name: "Vault before upgrade", legacy: true, resume: true},
+		{name: "Vault with a different path", legacy: true, stagedPath: "prod-db/password"},
+		{name: "provider requiring a path"},
+		{name: "matching path", stagedPath: path, resume: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			docker := engine.NewMockClient(ctrl)
+			provider := contracts.NewMockProvider(ctrl)
+			s := NewSynchronizer(docker, provider, metrics.NewGroup(metrics.CreateGroupParams{Namespace: "test"}).Secrets,
+				false, secretname.FolderDelimiterDash)
+			secret := contracts.Secret{Path: path, FullPath: path, VersionID: "2", Labels: map[string]string{"type": "secret"}}
+			parent := &engine.ExistingSecret{ID: "old", Path: name, Managed: true, ExternalPath: tt.stagedPath,
+				Versions: []engine.ExistingSecretVersion{
+					{ID: "old", Name: name, Managed: true, ExternalID: "1", ExternalPath: tt.stagedPath},
+					{ID: "staged", Name: name + "-2", Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
+				}}
+			docker.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{
+				newService("id", "api", engine.NewSecretRef("password", name, "old")),
+			}, nil)
+			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{name: parent}, nil)
+			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{path: secret}, nil)
+			provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("value"), nil)
+			provider.EXPECT().Definition().Return(contracts.ProviderDefinition{LegacyEmptyExternalPath: tt.legacy}).AnyTimes()
+			if !tt.resume {
+				conflict := errors.New("temporary name already exists")
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), gomock.Any(), gomock.Any()).Return(engine.CreatedSecretVersion{}, conflict)
+				_, err := s.Sync(t.Context())
+				require.ErrorIs(t, err, conflict)
+				return
+			}
+			gomock.InOrder(
+				docker.EXPECT().UpdateService(gomock.Any(), newService("id", "api", engine.NewSecretRef("password", name+"-2", "staged"))),
+				docker.EXPECT().RemoveSecret(gomock.Any(), "old"),
+				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
+					Path: name, ExternalPath: path, ExternalVersionID: "2", Value: []byte("value"), Labels: secret.Labels,
+				}),
+			)
+			result, err := s.Sync(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, Result{Updated: 1, RemovedSecrets: 1}, result)
+		})
+	}
 }
