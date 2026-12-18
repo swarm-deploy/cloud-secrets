@@ -54,7 +54,9 @@ func TestCloudRUCertificates(t *testing.T) {
 		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
 		require.NoError(t, provider.DeleteCertificate(cleanup, cert.ID), "delete test certificate %s", cert.ID)
+		t.Logf("Deleted test certificate %s", name)
 	})
+	t.Logf("Imported test certificate %s", name)
 
 	source := &testCertificateSource{Provider: provider, name: "certs-" + name, fullPath: "certificate-manager/" + cert.ID}
 	var swarm *sync.Synchronizer
@@ -114,8 +116,11 @@ func (s *testCertificateSource) ListSecrets(ctx context.Context) (map[string]con
 		return nil, err
 	}
 	secret, ok := secrets[s.name]
-	if !ok || secret.FullPath != s.fullPath || secret.Labels["type"] != "certificate" {
-		return nil, fmt.Errorf("test certificate %q not available", s.name)
+	if !ok {
+		return map[string]contracts.Secret{}, nil
+	}
+	if secret.FullPath != s.fullPath || secret.Labels["type"] != "certificate" {
+		return nil, fmt.Errorf("unexpected source for test certificate %q", s.name)
 	}
 	return map[string]contracts.Secret{s.name: secret}, nil
 }
@@ -126,13 +131,14 @@ func (s *testCertificateSource) waitVersion(t *testing.T, ctx context.Context, v
 	defer cancel()
 	for {
 		secrets, err := s.ListSecrets(ctx)
-		secret := secrets[s.name]
-		if err == nil && (version == "" || secret.VersionID == version) {
+		require.NoError(t, err, "list Cloud.ru secrets and certificates")
+		secret, found := secrets[s.name]
+		if found && (version == "" || secret.VersionID == version) {
 			return secret
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for %s version %q, got %q, last error %v", s.name, version, secret.VersionID, err)
+			t.Fatalf("waiting for %s version %q, got %q: %v", s.name, version, secret.VersionID, ctx.Err())
 		case <-time.After(2 * time.Second):
 		}
 	}
