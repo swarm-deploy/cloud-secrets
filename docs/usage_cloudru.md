@@ -114,6 +114,69 @@ ssl_certificate     /run/secrets/certs-production-web;
 ssl_certificate_key /run/secrets/certs-production-web;
 ```
 
+### Экспорт в nginx-proxy
+
+[Swarm job](../examples/nginx-proxy/docker-compose.yaml) из образа cloud-secrets
+экспортирует сертификаты в общий volume. Docker socket и доступ к Cloud.ru ей
+не нужны. Подключайте к job только PEM-секреты с сертификатами.
+
+```yaml
+command: ["export-nginx-proxy"]
+secrets:
+  - certs-site
+```
+
+Для файлов `/run/secrets/certs-*` команда берёт DNS-имена из SAN серверного
+сертификата. Например, один секрет с именами `example.org`, `*.example.org`
+и `shop.example.net` даст две пары файлов.
+
+- `example.org.crt` и `example.org.key` для домена и его поддоменов первого уровня.
+- `shop.example.net.crt` и `shop.example.net.key` для магазина.
+
+Для wildcard nginx-proxy ищет файлы по имени родительского домена.
+Сам по себе `*.example.org` не покрывает `example.org`.
+
+**Если для основного домена и wildcard выпущены разные сертификаты**, оба
+претендуют на имя `example.org`. Job сообщит о конфликте до замены файлов.
+Задайте основному сертификату отдельное имя и укажите `CERT_NAME=apex`
+у приложения, которое обслуживает `example.org`.
+
+```yaml
+secrets:
+  - source: certs-main
+    target: apex
+  - certs-wildcard
+```
+
+Любой `target` без префикса `certs-` задаёт имя пары напрямую. Это также
+подходит для сертификатов без DNS SAN.
+
+1. В примере замените `certs-site` именем вашего секрета. Задайте `CS_VERSION` и `PROXY_NODE`
+   (имя ноды с nginx-proxy). Локальный volume доступен только на этой ноде.
+2. Запустите стек с job и дождитесь её успешного завершения.
+3. Подключите volume к nginx-proxy только для чтения. Для отдельного стека
+   используйте следующий фрагмент.
+
+```yaml
+services:
+  nginx-proxy:
+    volumes:
+      - certs:/etc/nginx/certs:ro
+
+volumes:
+  certs:
+    external: true
+    name: nginx-proxy-certs
+```
+
+При ротации cloud-secrets обновляет ссылки на секреты в job, и Swarm запускает
+её снова. До замены файлов job проверяет все пары. Каждый файл заменяется
+отдельно. Перезагрузите nginx после успешного завершения job.
+
+Файлы с правами `0600` остаются в volume после завершения job. Если изменились
+имена или список секретов, удалите устаревшие файлы вручную. Точное имя
+хоста имеет приоритет перед wildcard.
+
 ### Ротация и переименование
 
 Cloud-secrets выбирает последнюю включённую версию с действующим

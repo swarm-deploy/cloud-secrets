@@ -1,0 +1,24 @@
+version: "3.8"
+
+services:
+  export-certs:
+    image: swarmdeployorg/cloud-secrets:${CS_VERSION}
+    command: ["export-nginx-proxy"]
+    secrets:
+      - certs-site
+    volumes:
+      - certs:/etc/nginx/certs
+    deploy:
+      mode: replicated-job
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ${PROXY_NODE}
+
+secrets:
+  certs-site:
+    external: true
+
+volumes:
+  certs:
+    name: nginx-proxy-certs

@@ -124,6 +124,7 @@ func (app *Application) createCommands() {
 	app.commands = []framework.Command{
 		NewSyncCommand(app.docker),
 		NewListCommand(app.docker),
+		newExportNginxProxyCommand(),
 		NewInitCommand(app.docker),
 	}
 }
