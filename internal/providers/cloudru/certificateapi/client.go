@@ -3,7 +3,6 @@ package certificateapi
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,52 +25,29 @@ type Certificate struct {
 	Description string `json:"description"`
 }
 
-// Version contains the small subset of version fields needed for synchronization.
+// Version contains the public version metadata. Cloud.ru returns protobuf field
+// names in responses even though its OpenAPI schema uses camelCase.
 type Version struct {
 	// ID accepts both JSON numbers and protobuf JSON decimal strings.
 	ID json.Number `json:"id"`
 	// CertificateID identifies the owning certificate.
-	CertificateID string `json:"certificateId"`
+	CertificateID string `json:"certificate_id"`
 	// Enabled indicates whether this version may be used.
 	Enabled bool `json:"enabled"`
 	// Status indicates readiness of the certificate payload.
 	Status string `json:"status"`
 	// ExpiresAt is the API's expiration timestamp used to select usable versions.
-	ExpiresAt string `json:"expiresAt"`
+	ExpiresAt string `json:"expires_at"`
 	// ServerCertificate is the leaf certificate in PEM form.
-	ServerCertificate string `json:"serverCertificate"`
+	ServerCertificate string `json:"server_certificate"`
 	// IntermediateCertificate is the intermediate certificate chain in PEM form.
-	IntermediateCertificate string `json:"intermediateCertificate"`
-}
-
-// UnmarshalJSON supports both the OpenAPI names and the original protobuf field names.
-func (v *Version) UnmarshalJSON(data []byte) error {
-	type plain Version
-	wire := struct {
-		*plain
-		// CertificateID is the owning certificate ID in protobuf JSON.
-		CertificateID string `json:"certificate_id"`
-		// ExpiresAt is the version expiration in protobuf JSON.
-		ExpiresAt string `json:"expires_at"`
-		// ServerCertificate is the leaf PEM in protobuf JSON.
-		ServerCertificate string `json:"server_certificate"`
-		// IntermediateCertificate is the chain in protobuf JSON.
-		IntermediateCertificate string `json:"intermediate_certificate"`
-	}{plain: (*plain)(v)}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	v.CertificateID = cmp.Or(v.CertificateID, wire.CertificateID)
-	v.ExpiresAt = cmp.Or(v.ExpiresAt, wire.ExpiresAt)
-	v.ServerCertificate = cmp.Or(v.ServerCertificate, wire.ServerCertificate)
-	v.IntermediateCertificate = cmp.Or(v.IntermediateCertificate, wire.IntermediateCertificate)
-	return nil
+	IntermediateCertificate string `json:"intermediate_certificate"`
 }
 
 // Material is the response for an explicitly selected version and its private key.
 type Material struct {
 	// PrivateKey is the private key in PEM form.
-	PrivateKey string `json:"privateKey"` // #nosec G117 -- Required by the Certificate Manager response schema.
+	PrivateKey string `json:"private_key"` // #nosec G117 -- Required by the Certificate Manager response schema.
 	// Version describes the version to which PrivateKey belongs.
 	Version Version `json:"version"`
 }
@@ -160,16 +136,14 @@ func (c *Client) ListVersions(ctx context.Context, certificateID string) ([]Vers
 			// Versions contains the current page of certificate versions.
 			Versions []Version `json:"versions"`
 			// NextPageToken identifies the next page, or is empty for the final page.
-			NextPageToken string `json:"nextPageToken"`
-			// ProtoNextPageToken is the same cursor under its original protobuf name.
-			ProtoNextPageToken string `json:"next_page_token"`
+			NextPageToken string `json:"next_page_token"`
 		}
 		query := url.Values{"pageSize": {"100"}, "pageToken": {pageToken}}
 		if err := c.get(ctx, "/v1/certificate/"+url.PathEscape(certificateID)+"/versions", query, &response); err != nil {
 			return nil, err
 		}
 		versions = append(versions, response.Versions...)
-		pageToken = cmp.Or(response.NextPageToken, response.ProtoNextPageToken)
+		pageToken = response.NextPageToken
 		if pageToken == "" {
 			return versions, nil
 		}
@@ -190,15 +164,10 @@ func (c *Client) GetVersion(ctx context.Context, certificateID, versionID string
 
 // GetMaterial fetches the key and certificate for the exact selected version, never version zero/latest.
 func (c *Client) GetMaterial(ctx context.Context, certificateID, versionID string) (Material, error) {
-	var response struct {
-		Material
-		// ProtoPrivateKey is the private key under its original protobuf name.
-		ProtoPrivateKey string `json:"private_key"` // #nosec G117 -- Required by the Certificate Manager response schema.
-	}
+	var response Material
 	path := "/v1/certificate/" + url.PathEscape(certificateID) + "/version/" + url.PathEscape(versionID) + ":private_key"
 	err := c.get(ctx, path, nil, &response)
-	response.PrivateKey = cmp.Or(response.PrivateKey, response.ProtoPrivateKey)
-	return response.Material, err
+	return response, err
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, response any) error {

@@ -75,7 +75,7 @@ func TestProviderCertificateWrites(t *testing.T) {
 		{
 			name: "version", method: http.MethodPost, path: "/v1/certificate/cert-id/version", status: http.StatusCreated,
 			body:     `{"enabled":true,"serverCertificate":"bGVhZg==","privateKey":"a2V5"}`,
-			response: `{"id":"2","certificateId":"cert-id","enabled":true}`,
+			response: `{"id":"2","certificate_id":"cert-id","enabled":true}`,
 		},
 		{name: "delete", method: http.MethodDelete, path: "/v1/certificate/cert-id", status: http.StatusNoContent},
 		{
@@ -119,6 +119,7 @@ func TestProviderCertificateWrites(t *testing.T) {
 				version, err := provider.CreateCertificateVersion(t.Context(), "cert-id", data)
 				require.NoError(t, err)
 				assert.Equal(t, "2", version.ID.String())
+				assert.Equal(t, "cert-id", version.CertificateID)
 			case "delete":
 				require.NoError(t, provider.DeleteCertificate(t.Context(), "cert-id"))
 			case "forbidden":

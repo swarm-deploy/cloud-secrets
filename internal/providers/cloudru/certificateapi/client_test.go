@@ -13,16 +13,23 @@ import (
 
 func TestClient_Reads(t *testing.T) {
 	t.Parallel()
+	const versionJSON = `{
+        "id":"2","certificate_id":"cert-id","enabled":true,"status":"VERSION_STATUS_READY",
+        "expires_at":"2030-01-01T00:00:00Z","server_certificate":"PEM leaf","intermediate_certificate":"PEM chain"
+    }`
 	tests := []struct {
 		name string
 		path string
 		body string
 	}{
 		{"certificates", "/v1/certificate", `{"certificates":[{"id":"cert-id","name":"Web_1","description":"TLS"}]}`},
-		{"versions", "/v1/certificate/cert-id/versions", `{"versions":[{"id":"2","enabled":true,"status":"VERSION_STATUS_READY"}],"nextPageToken":"next"}`},
-		{"material", "/v1/certificate/cert-id/version/2:private_key", `{"privateKey":"PEM key","version":{"id":2,"serverCertificate":"PEM leaf","intermediateCertificate":"PEM chain"}}`},
-		{"proto versions", "/v1/certificate/cert-id/versions", `{"versions":[{"id":"2","enabled":true,"status":"VERSION_STATUS_READY","certificate_id":"cert-id","expires_at":"2030-01-01T00:00:00Z","server_certificate":"PEM leaf"}],"next_page_token":"next"}`},
-		{"proto material", "/v1/certificate/cert-id/version/2:private_key", `{"private_key":"PEM key","version":{"id":2,"server_certificate":"PEM leaf","intermediate_certificate":"PEM chain"}}`},
+		{"versions", "/v1/certificate/cert-id/versions", `{"versions":[` + versionJSON + `],"next_page_token":"next"}`},
+		{"version", "/v1/certificate/cert-id/version/2", versionJSON},
+		{"material", "/v1/certificate/cert-id/version/2:private_key", `{"private_key":"PEM key","version":` + versionJSON + `}`},
+	}
+	wantVersion := Version{
+		ID: "2", CertificateID: "cert-id", Enabled: true, Status: "VERSION_STATUS_READY",
+		ExpiresAt: "2030-01-01T00:00:00Z", ServerCertificate: "PEM leaf", IntermediateCertificate: "PEM chain",
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,7 +46,7 @@ func TestClient_Reads(t *testing.T) {
 				case "certificates":
 					assert.Equal(t, "project & id", r.URL.Query().Get("projectId"))
 					assert.Equal(t, "CERTIFICATE_STATE_ACTIVE", r.URL.Query().Get("state"))
-				case "versions", "proto versions":
+				case "versions":
 					assert.Equal(t, "100", r.URL.Query().Get("pageSize"))
 					if calls == 2 {
 						assert.Equal(t, "next", r.URL.Query().Get("pageToken"))
@@ -57,24 +64,21 @@ func TestClient_Reads(t *testing.T) {
 				got, readErr := client.ListCertificates(t.Context(), "project & id")
 				require.NoError(t, readErr)
 				assert.Equal(t, []Certificate{{ID: "cert-id", Name: "Web_1", Description: "TLS"}}, got)
-			case "versions", "proto versions":
+			case "versions":
 				got, readErr := client.ListVersions(t.Context(), "cert-id")
 				require.NoError(t, readErr)
 				require.Len(t, got, 2)
-				assert.Equal(t, "2", got[0].ID.String())
+				assert.Equal(t, wantVersion, got[0])
 				assert.Equal(t, "3", got[1].ID.String())
-				if tt.name == "proto versions" {
-					assert.Equal(t, "cert-id", got[0].CertificateID)
-					assert.Equal(t, "2030-01-01T00:00:00Z", got[0].ExpiresAt)
-					assert.Equal(t, "PEM leaf", got[0].ServerCertificate)
-				}
-			case "material", "proto material":
+			case "version":
+				got, readErr := client.GetVersion(t.Context(), "cert-id", "2")
+				require.NoError(t, readErr)
+				assert.Equal(t, wantVersion, got)
+			case "material":
 				got, readErr := client.GetMaterial(t.Context(), "cert-id", "2")
 				require.NoError(t, readErr)
-				assert.Equal(t, "2", got.Version.ID.String())
 				assert.Equal(t, "PEM key", got.PrivateKey)
-				assert.Equal(t, "PEM leaf", got.Version.ServerCertificate)
-				assert.Equal(t, "PEM chain", got.Version.IntermediateCertificate)
+				assert.Equal(t, wantVersion, got.Version)
 			}
 		})
 	}
@@ -90,7 +94,7 @@ func TestClient_Errors(t *testing.T) {
 		{name: "forbidden", status: http.StatusForbidden, body: "sensitive key", want: "HTTP 403"},
 		{name: "invalid JSON", status: http.StatusOK, body: "broken", want: "decode Certificate Manager response"},
 		{name: "IAM failure", tokenErr: errors.New("IAM unavailable"), want: "IAM unavailable"},
-		{name: "repeated page", status: http.StatusOK, body: `{"nextPageToken":"repeat"}`, want: "repeated a pagination token"},
+		{name: "repeated page", status: http.StatusOK, body: `{"next_page_token":"repeat"}`, want: "repeated a pagination token"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
