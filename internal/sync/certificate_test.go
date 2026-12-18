@@ -125,6 +125,8 @@ func TestCertificateNormalizedNameCollision(t *testing.T) {
 		wantErr    bool
 	}{
 		{"dash collision", "certs/web", secretname.FolderDelimiterDash, true},
+		{"different case", "certs-Web", secretname.FolderDelimiterDash, true},
+		{"different case and folder", "Certs/WEB", secretname.FolderDelimiterDash, true},
 		{"underscore remains distinct", "certs/web", secretname.FolderDelimiterUnderscore, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -139,6 +141,8 @@ func TestCertificateNormalizedNameCollision(t *testing.T) {
 			err := s.loadExternalState(t.Context(), payload)
 			if tt.wantErr {
 				require.ErrorContains(t, err, "same Docker secret")
+				assert.ErrorContains(t, err, tt.path)
+				assert.ErrorContains(t, err, "certificate-manager/cert")
 				assert.Nil(t, payload.externalSecrets)
 			} else {
 				require.NoError(t, err)

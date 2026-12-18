@@ -1,6 +1,7 @@
 package cloudru
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -39,11 +40,6 @@ func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contr
 	if err != nil {
 		return fmt.Errorf("list certificates: %w", err)
 	}
-	// Secret Manager may strip a folder prefix from the logical path.
-	paths := make(map[string]bool, len(secrets)+len(certificates))
-	for _, secret := range secrets {
-		paths[secret.Path] = true
-	}
 	payloads := make(map[string][]byte, len(certificates))
 	for _, certificate := range certificates {
 		if nameErr := validateCertificateName(certificate.Name); nameErr != nil {
@@ -59,10 +55,11 @@ func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contr
 		if value == nil {
 			continue
 		}
-		if paths[secret.Path] {
-			return fmt.Errorf("certificate secret name collision at %q", secret.Path)
+		// Guard against overwriting a map entry. The synchronizer checks final Docker names.
+		if existing, exists := secrets[secret.Path]; exists {
+			return fmt.Errorf("certificate secret name collision at %q between %q and %q",
+				secret.Path, existing.FullPath, secret.FullPath)
 		}
-		paths[secret.Path] = true
 		secrets[secret.Path] = secret
 		payloads[secret.Path] = value
 	}
@@ -140,43 +137,52 @@ func activeCertificateVersions(versions []certificateapi.Version, now time.Time)
 func mapCertificate(
 	certificate certificateapi.Certificate, material certificateapi.Material, now time.Time,
 ) (contracts.Secret, []byte, error) {
-	fullchain := strings.TrimSpace(material.Version.ServerCertificate) + "\n"
+	server := strings.TrimSpace(material.Version.ServerCertificate)
+	if server == "" {
+		return contracts.Secret{}, nil, errors.New("missing leaf certificate")
+	}
+	fullchain := server + "\n"
 	if chain := strings.TrimSpace(material.Version.IntermediateCertificate); chain != "" {
 		fullchain += chain + "\n"
 	}
-	leaf, err := validateCertificateMaterial(fullchain, material.PrivateKey)
+	key := strings.TrimSpace(material.PrivateKey)
+	leaf, err := validateCertificateMaterial([]byte(fullchain), []byte(key))
 	if err != nil {
 		return contracts.Secret{}, nil, err
 	}
 	if !leaf.NotAfter.After(now) || leaf.NotBefore.After(now) {
 		return contracts.Secret{}, nil, nil
 	}
-	domains := certificateDomains(leaf)
-	if len(domains) == 0 {
-		return contracts.Secret{}, nil, errors.New("certificate has no DNS names or common name")
-	}
 	secret := contracts.Secret{
-		Path:        certificatePrefix + certificate.Name,
+		Path:        certificatePrefix + strings.ToLower(certificate.Name),
 		FullPath:    "certificate-manager/" + certificate.ID,
 		VersionID:   certificate.ID + "-" + material.Version.ID.String(),
 		Description: certificate.Description,
 		Labels: map[string]string{
 			"type":                   "certificate",
-			"certificate.domains":    strings.Join(domains, ","),
 			"certificate.expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
 		},
 	}
-	return secret, []byte(fullchain + strings.TrimSpace(material.PrivateKey) + "\n"), nil
+	if domains := certificateDomains(leaf); len(domains) > 0 {
+		secret.Labels["certificate.domains"] = strings.Join(domains, ",")
+	}
+	return secret, []byte(fullchain + key + "\n"), nil
 }
 
-func validateCertificateMaterial(fullchain, privateKey string) (*x509.Certificate, error) {
-	remaining := []byte(fullchain)
+// pem.Decode searches for the next valid block and can silently skip a broken one.
+func decodeFirstPEM(data []byte) (*pem.Block, []byte) {
+	begin := []byte("-----BEGIN ")
+	block, rest := pem.Decode(data)
+	if block == nil || !bytes.HasPrefix(data, begin) || bytes.Count(data[:len(data)-len(rest)], begin) != 1 {
+		return nil, data
+	}
+	return block, rest
+}
+
+func validateCertificateMaterial(fullchain, privateKey []byte) (*x509.Certificate, error) {
 	var leaf *x509.Certificate
-	for len(strings.TrimSpace(string(remaining))) > 0 {
-		if !strings.HasPrefix(strings.TrimSpace(string(remaining)), "-----BEGIN CERTIFICATE-----") {
-			return nil, errors.New("invalid certificate PEM chain")
-		}
-		block, rest := pem.Decode(remaining)
+	for remaining := bytes.TrimSpace(fullchain); len(remaining) > 0; {
+		block, rest := decodeFirstPEM(remaining)
 		if block == nil || block.Type != "CERTIFICATE" {
 			return nil, errors.New("invalid certificate PEM chain")
 		}
@@ -187,12 +193,12 @@ func validateCertificateMaterial(fullchain, privateKey string) (*x509.Certificat
 		if leaf == nil {
 			leaf = parsed
 		}
-		remaining = rest
+		remaining = bytes.TrimSpace(rest)
 	}
-	if leaf == nil {
-		return nil, errors.New("missing leaf certificate")
+	if key, rest := decodeFirstPEM(privateKey); key == nil || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, errors.New("invalid certificate/private key pair: expected a single PEM key")
 	}
-	if _, err := tls.X509KeyPair([]byte(fullchain), []byte(privateKey)); err != nil {
+	if _, err := tls.X509KeyPair(fullchain, privateKey); err != nil {
 		// Parsing errors are safe; payload/key contents are never included.
 		return nil, fmt.Errorf("validate certificate/private key pair: %w", err)
 	}

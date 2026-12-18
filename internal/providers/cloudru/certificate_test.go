@@ -82,6 +82,7 @@ func TestMapCertificate(t *testing.T) {
 		{"SAN", []string{"www.domain.com", "DOMAIN.COM.", "domain.com"}, "ignored.example", "domain.com,www.domain.com", false},
 		{"changed SAN", []string{"www.domain.com", "*.example.com"}, "ignored.example", "*.example.com,www.domain.com", false},
 		{"CN fallback without intermediate", nil, "domain.com", "domain.com", true},
+		{"no DNS SAN or CN", nil, "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,9 +95,13 @@ func TestMapCertificate(t *testing.T) {
 			cert := certificateapi.Certificate{ID: "cert-id", Name: "Web_1", Description: "TLS"}
 			secret, value, err := mapCertificate(cert, material, time.Now())
 			require.NoError(t, err)
+			labels := map[string]string{"type": "certificate", "certificate.expires_at": expires}
+			if tt.label != "" {
+				labels["certificate.domains"] = tt.label
+			}
 			assert.Equal(t, contracts.Secret{
-				Path: "certs-Web_1", FullPath: "certificate-manager/cert-id", VersionID: "cert-id-7", Description: "TLS",
-				Labels: map[string]string{"type": "certificate", "certificate.domains": tt.label, "certificate.expires_at": expires},
+				Path: "certs-web_1", FullPath: "certificate-manager/cert-id", VersionID: "cert-id-7", Description: "TLS",
+				Labels: labels,
 			}, secret)
 			assert.Equal(t, material.Version.ServerCertificate+material.Version.IntermediateCertificate+material.PrivateKey, string(value))
 			_, err = tls.X509KeyPair(value, value)
@@ -106,6 +111,7 @@ func TestMapCertificate(t *testing.T) {
 }
 
 func TestMapCertificateFailures(t *testing.T) {
+	const broken = "-----BEGIN CERTIFICATE-----\nbad!\n-----END CERTIFICATE-----\n"
 	t.Parallel()
 	for _, tt := range []struct {
 		name   string
@@ -113,8 +119,21 @@ func TestMapCertificateFailures(t *testing.T) {
 		want   string
 	}{
 		{"leaf", func(m *certificateapi.Material) { m.Version.ServerCertificate = "invalid" }, "invalid certificate PEM"},
+		{"missing leaf with chain", func(m *certificateapi.Material) {
+			m.Version.ServerCertificate = ""
+		}, "missing leaf certificate"},
 		{"chain", func(m *certificateapi.Material) { m.Version.IntermediateCertificate = "invalid" }, "invalid certificate PEM"},
+		{"bad intermediate before valid block", func(m *certificateapi.Material) {
+			m.Version.IntermediateCertificate = broken + m.Version.IntermediateCertificate
+		}, "invalid certificate PEM"},
+		{"bad leaf before valid block", func(m *certificateapi.Material) {
+			m.Version.ServerCertificate = broken + m.Version.ServerCertificate
+		}, "invalid certificate PEM"},
+		{"broken key before valid key", func(m *certificateapi.Material) {
+			m.PrivateKey = "-----BEGIN PRIVATE KEY-----\nbad!\n-----END PRIVATE KEY-----\n" + m.PrivateKey
+		}, "private key"},
 		{"key", func(m *certificateapi.Material) { m.PrivateKey = "invalid" }, "private key pair"},
+		{"extra key", func(m *certificateapi.Material) { m.PrivateKey += m.PrivateKey }, "private key pair"},
 		{"mismatched key", func(m *certificateapi.Material) {
 			m.PrivateKey = certificateFixture(t, []string{"domain.com"}, "").PrivateKey
 		}, "private key pair"},
@@ -202,7 +221,7 @@ func TestProviderCertificateSource(t *testing.T) {
 			secretClient := NewMocksecretServiceClient(gomock.NewController(t))
 			ordinary := &v2.Secret{Path: "password", Versions: []*v2.SecretVersion{{Id: 1, State: v2.VersionState_ENABLED}}}
 			if tt.collision {
-				ordinary.Path = "certs-Web_1"
+				ordinary.Path = "certs-web_1"
 			}
 			secretClient.EXPECT().Search(gomock.Any(), &v2.SearchSecretRequest{ProjectId: "project-id", Depth: -1}).Return(
 				&v2.SearchSecretResponse{Secrets: []*v2.Secret{ordinary}}, nil)
@@ -222,13 +241,13 @@ func TestProviderCertificateSource(t *testing.T) {
 				return
 			}
 			assert.Len(t, secrets, 2)
-			assert.Equal(t, "cert-id-7", secrets["certs-Web_1"].VersionID)
+			assert.Equal(t, "cert-id-7", secrets["certs-web_1"].VersionID)
 			want := []byte(material.Version.ServerCertificate + material.Version.IntermediateCertificate + material.PrivateKey)
-			bundle, err := p.GetSecretPayload(t.Context(), "certs-Web_1")
+			bundle, err := p.GetSecretPayload(t.Context(), "certs-web_1")
 			require.NoError(t, err)
 			assert.Equal(t, want, bundle)
 			bundle[0] = 'x'
-			again, err := p.GetSecretPayload(t.Context(), "certs-Web_1")
+			again, err := p.GetSecretPayload(t.Context(), "certs-web_1")
 			require.NoError(t, err)
 			assert.Equal(t, want, again)
 		})
@@ -242,7 +261,7 @@ func TestProviderCertificateCollisionAndAtomicCache(t *testing.T) {
 		var response any
 		switch {
 		case r.URL.Path == "/v1/certificate":
-			response = map[string]any{"certificates": []certificateapi.Certificate{{ID: "cert-id", Name: "web"}, {ID: "another", Name: "web"}}}
+			response = map[string]any{"certificates": []certificateapi.Certificate{{ID: "cert-id", Name: "web"}, {ID: "another", Name: "WEB"}}}
 		case strings.HasSuffix(r.URL.Path, "/versions"):
 			response = map[string]any{"versions": []certificateapi.Version{material.Version}}
 		default:

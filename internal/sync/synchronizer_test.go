@@ -7,6 +7,7 @@ import (
 
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/swarm-deploy/cloud-secrets/internal/engine"
 	"github.com/swarm-deploy/cloud-secrets/internal/metrics"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
@@ -687,4 +688,18 @@ func newSecretRef(fileName string, secretName string, id string) *swarm.SecretRe
 		SecretName: secretName,
 		SecretID:   id,
 	}
+}
+
+func TestVaultNameCollisionReportsBothPaths(t *testing.T) {
+	t.Parallel()
+	provider := contracts.NewMockProvider(gomock.NewController(t))
+	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
+		"prod/api-token": {Path: "prod/api-token"},
+		"prod-api/token": {Path: "prod-api/token"},
+	}, nil)
+	s := Synchronizer{secretProvider: provider, folderDelimiter: secretname.FolderDelimiterDash}
+	err := s.loadExternalState(t.Context(), &syncPayload{})
+	require.ErrorContains(t, err, "prod/api-token")
+	assert.ErrorContains(t, err, "prod-api/token")
+	assert.ErrorContains(t, err, "prod-api-token")
 }
