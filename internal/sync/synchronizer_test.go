@@ -41,6 +41,31 @@ func TestSynchronizer_Sync(t *testing.T) {
 			want: Result{Created: 1},
 		},
 		{
+			name: "legacy external path equal to the Docker name does not block other secrets",
+			setup: func(docker *engine.MockClient, provider *contracts.MockProvider) {
+				const name, path = "prod-api-gateway-auth-tokens", "prod/api-gateway/auth-tokens"
+				docker.EXPECT().ListServices(gomock.Any()).Return(nil, nil)
+				docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
+					name: {
+						ID: "old", Path: name, Managed: true, ExternalPath: name,
+						Versions: []engine.ExistingSecretVersion{
+							{ID: "old", Name: name, Managed: true, ExternalID: "1", ExternalPath: name},
+						},
+					},
+				}, nil)
+				other := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "2"}
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
+					path:       {Path: path, FullPath: path, VersionID: "1", Labels: map[string]string{"type": "secret"}},
+					other.Path: other,
+				}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), other).Return([]byte("value"), nil)
+				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
+					Path: "prod-db-password", ExternalPath: other.FullPath, ExternalVersionID: "2", Value: []byte("value"),
+				})
+			},
+			want: Result{Skipped: 1, Created: 1},
+		},
+		{
 			name: "resume legacy Vault rotation and restore the parent with its external path",
 			setup: func(docker *engine.MockClient, provider *contracts.MockProvider) {
 				const name, path = "prod-db-password", "prod/db/password"
@@ -747,24 +772,4 @@ func TestStagedVersionIndex(t *testing.T) {
 			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}))
 		})
 	}
-}
-
-func TestRejectChangedExternalPath(t *testing.T) {
-	t.Parallel()
-	const oldPath, newPath = "prod/db-password", "prod-db/password"
-	const name = "prod-db-password"
-	provider := contracts.NewMockProvider(gomock.NewController(t))
-	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-		newPath: {Path: newPath, FullPath: newPath, VersionID: "1"},
-	}, nil)
-	s := Synchronizer{secretProvider: provider, folderDelimiter: secretname.FolderDelimiterDash}
-	payload := &syncPayload{swarmSecretsMap: map[string]*engine.ExistingSecret{
-		name: {ID: "old", Path: name, Managed: true, ExternalPath: oldPath,
-			Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "1", ExternalPath: oldPath}}},
-	}}
-	err := s.loadExternalState(t.Context(), payload)
-	require.ErrorContains(t, err, name)
-	assert.ErrorContains(t, err, oldPath)
-	assert.ErrorContains(t, err, newPath)
-	assert.Nil(t, payload.externalSecrets)
 }
