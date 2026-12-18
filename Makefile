@@ -17,10 +17,12 @@ test/vault:
 .PHONY: test
 test:
 	go test ./...
+	go -C pkg/secretlabels test ./...
 
 .PHONY: lint
 lint:
-	golangci-lint run
+	golangci-lint run --timeout=10m
+	cd pkg/secretlabels && golangci-lint run --timeout=10m
 
 .PHONY: build
 build:

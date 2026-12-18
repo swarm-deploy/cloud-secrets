@@ -25,6 +25,7 @@ func TestProvider_Definition(t *testing.T) {
 	definition := provider.Definition()
 
 	assert.Equal(t, "HashiCorp Vault", definition.Name)
+	assert.True(t, definition.LegacyEmptyExternalPath)
 	assert.Equal(t, "https://developer.hashicorp.com/vault/docs", definition.Links.Doc)
 	assert.Empty(t, definition.Links.Manager)
 }
@@ -180,7 +181,10 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 
 	secrets, err := provider.ListSecrets(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, contracts.Secret{Path: "prod/db/password", VersionID: "1"}, secrets["prod/db/password"])
+	assert.Equal(t, contracts.Secret{
+		Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "1",
+		Labels: map[string]string{"type": "secret"},
+	}, secrets["prod/db/password"])
 
 	payload, err := provider.GetSecretPayload(context.Background(), contracts.Secret{Path: "prod/db/password"})
 	require.NoError(t, err)

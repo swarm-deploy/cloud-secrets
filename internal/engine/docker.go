@@ -12,9 +12,8 @@ import (
 	"github.com/moby/moby/api/types/swarm"
 	dock "github.com/moby/moby/client"
 	"github.com/swarm-deploy/cloud-secrets/internal/metrics"
+	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
 )
-
-const managedLabel = "cloud-secrets.secret.managed"
 
 type DockerClient struct {
 	client  dock.APIClient
@@ -60,12 +59,9 @@ func (c *DockerClient) CreateSecretVersion(
 		Spec: swarm.SecretSpec{
 			Annotations: swarm.Annotations{
 				Name: version.Path,
-				Labels: secretLabels(version.Labels, map[string]string{
-					"logical_path":        secret.Path,
-					"external_path":       secret.ExternalPath,
-					"external_version_id": version.ExternalID,
-					"description":         version.Description,
-					managedLabel:          "true",
+				Labels: secretLabels(version.Labels, secretlabels.Metadata{
+					Managed: true, LogicalPath: secret.Path, ExternalPath: secret.ExternalPath,
+					ExternalVersionID: version.ExternalID, Description: version.Description,
 				}),
 			},
 			Data: version.Value,
@@ -91,12 +87,9 @@ func (c *DockerClient) CreateSecret(ctx context.Context, spec CreatingSecret) er
 		Spec: swarm.SecretSpec{
 			Annotations: swarm.Annotations{
 				Name: spec.Path,
-				Labels: secretLabels(spec.Labels, map[string]string{
-					"logical_path":        spec.Path,
-					"external_path":       spec.ExternalPath,
-					"external_version_id": spec.ExternalVersionID,
-					"description":         spec.Description,
-					managedLabel:          "true",
+				Labels: secretLabels(spec.Labels, secretlabels.Metadata{
+					Managed: true, LogicalPath: spec.Path, ExternalPath: spec.ExternalPath,
+					ExternalVersionID: spec.ExternalVersionID, Description: spec.Description,
 				}),
 			},
 			Data: spec.Value,
@@ -147,12 +140,12 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 
 	// collect secrets
 	for _, secret := range secrets.Items {
-		path := c.getLabel(secret.Spec.Labels, "logical_path")
+		path := secret.Spec.Labels[secretlabels.LogicalPathLabel]
 		if path == "" || path != secret.Spec.Name {
 			continue
 		}
 
-		version := existingVersion(secret)
+		version := existingVersion(ctx, secret)
 		secretsMap[path] = &ExistingSecret{
 			ID:            secret.ID,
 			Path:          path,
@@ -165,7 +158,7 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 
 	// collect versions
 	for _, secret := range secrets.Items {
-		path := c.getLabel(secret.Spec.Labels, "logical_path")
+		path := secret.Spec.Labels[secretlabels.LogicalPathLabel]
 		if path == "" || path == secret.Spec.Name {
 			continue
 		}
@@ -176,7 +169,7 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
-		version := existingVersion(secret)
+		version := existingVersion(ctx, secret)
 		parent.Versions = append(parent.Versions, version)
 		parent.Managed = parent.Managed || version.Managed
 
@@ -188,23 +181,20 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 	return secretsMap, nil
 }
 
-func existingVersion(secret swarm.Secret) ExistingSecretVersion {
+func existingVersion(ctx context.Context, secret swarm.Secret) ExistingSecretVersion {
+	meta, err := secretlabels.Parse(secret.Spec.Labels)
+	if err != nil {
+		slog.ErrorContext(ctx, "[engine] invalid secret metadata", slog.String("secret.id", secret.ID), slog.Any("err", err))
+	}
 	return ExistingSecretVersion{
 		ID:           secret.ID,
 		Name:         secret.Spec.Name,
-		Type:         secret.Spec.Labels["type"],
-		Managed:      secret.Spec.Labels[managedLabel] == "true",
-		ExternalPath: secret.Spec.Labels["external_path"],
-		ExternalID:   secret.Spec.Labels["external_version_id"],
+		Type:         string(meta.Type),
+		Managed:      meta.Managed,
+		ExternalPath: meta.ExternalPath,
+		ExternalID:   meta.ExternalVersionID,
 		updatedAt:    secret.UpdatedAt,
 	}
-}
-
-func (c *DockerClient) getLabel(labels map[string]string, key string) string {
-	if label, ok := labels[key]; ok {
-		return label
-	}
-	return ""
 }
 
 func (v *ExistingSecret) LatestVersion() ExistingSecretVersion {
@@ -222,8 +212,9 @@ func (v *ExistingSecret) LatestVersion() ExistingSecretVersion {
 	return v.latestVersion
 }
 
-// The caller owns internal. Provider metadata cannot override reconciliation labels.
-func secretLabels(provider, internal map[string]string) map[string]string {
+// Provider metadata cannot override reconciliation labels.
+func secretLabels(provider map[string]string, meta secretlabels.Metadata) map[string]string {
+	internal := meta.Labels()
 	for key, value := range provider {
 		if _, reserved := internal[key]; !reserved && !strings.HasPrefix(key, "cloud-secrets.") {
 			internal[key] = value

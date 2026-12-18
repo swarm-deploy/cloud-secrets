@@ -20,6 +20,7 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru/certificateapi"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
+	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
 )
 
 const (
@@ -159,20 +160,17 @@ func activeCertificateVersions(versions []certificateapi.Version) ([]certificate
 func mapCertificate(
 	certificate certificateapi.Certificate, version certificateapi.Version, leaf *x509.Certificate,
 ) contracts.Secret {
-	secret := contracts.Secret{
+	return contracts.Secret{
 		Path:        certificatePrefix + strings.ToLower(certificate.Name),
 		FullPath:    certificateSource + certificate.ID,
 		VersionID:   certificate.ID + "-" + version.ID.String(),
 		Description: certificate.Description,
-		Labels: map[string]string{
-			"type":       "certificate",
-			"expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
-		},
+		Labels: secretlabels.Metadata{
+			Type:        secretlabels.TypeCertificate,
+			ExpiresAt:   &leaf.NotAfter,
+			Certificate: &secretlabels.Certificate{Domains: certificateDomains(leaf)},
+		}.Labels(),
 	}
-	if domains := certificateDomains(leaf); len(domains) > 0 {
-		secret.Labels["certificate.domains"] = strings.Join(domains, ",")
-	}
-	return secret
 }
 
 // Certificate Manager can return PEM text or its Base64 representation.

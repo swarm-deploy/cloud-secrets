@@ -9,6 +9,7 @@ import (
 
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	vaultclient "github.com/swarm-deploy/cloud-secrets/internal/providers/vault/api"
+	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
 )
 
 // Provider reads secrets from HashiCorp Vault KV v2.
@@ -36,7 +37,8 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 
 func (p *Provider) Definition() contracts.ProviderDefinition {
 	return contracts.ProviderDefinition{
-		Name: "HashiCorp Vault",
+		Name:                    "HashiCorp Vault",
+		LegacyEmptyExternalPath: true,
 		Links: contracts.Links{
 			Doc: "https://developer.hashicorp.com/vault/docs",
 		},
@@ -152,6 +154,8 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 				secretPath := joinPath(fullPath, keyName)
 				secrets[secretPath] = contracts.Secret{
 					Path:      secretPath,
+					FullPath:  secretPath,
+					Labels:    secretlabels.Metadata{Type: secretlabels.TypeSecret}.Labels(),
 					VersionID: secret.VersionID,
 				}
 			}

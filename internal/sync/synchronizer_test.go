@@ -41,6 +41,34 @@ func TestSynchronizer_Sync(t *testing.T) {
 			want: Result{Created: 1},
 		},
 		{
+			name: "resume legacy Vault rotation and restore the parent with its external path",
+			setup: func(docker *engine.MockClient, provider *contracts.MockProvider) {
+				const name, path = "prod-db-password", "prod/db/password"
+				secret := contracts.Secret{Path: path, FullPath: path, VersionID: "2", Labels: map[string]string{"type": "secret"}}
+				docker.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{
+					newService("id", "api", engine.NewSecretRef("password", name, "old")),
+				}, nil)
+				docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
+					name: {ID: "old", Path: name, Managed: true, Versions: []engine.ExistingSecretVersion{
+						{ID: "old", Name: name, Managed: true, ExternalID: "1"},
+						{ID: "staged", Name: name + "-2", Managed: true, ExternalID: "2"},
+					}},
+				}, nil)
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{path: secret}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("value"), nil)
+				provider.EXPECT().Definition().Return(contracts.ProviderDefinition{LegacyEmptyExternalPath: true})
+				switched := newService("id", "api", engine.NewSecretRef("password", name+"-2", "staged"))
+				gomock.InOrder(
+					docker.EXPECT().UpdateService(gomock.Any(), switched),
+					docker.EXPECT().RemoveSecret(gomock.Any(), "old"),
+					docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
+						Path: name, ExternalPath: path, ExternalVersionID: "2", Value: []byte("value"), Labels: secret.Labels,
+					}),
+				)
+			},
+			want: Result{Updated: 1, RemovedSecrets: 1},
+		},
+		{
 			name: "update secret version and rotate services",
 			setup: func(engineClient *engine.MockClient, provider *contracts.MockProvider) {
 				existingSecret := engine.ExistingSecret{
@@ -690,4 +718,53 @@ func TestVaultNameCollisionReportsBothPaths(t *testing.T) {
 	require.ErrorContains(t, err, "prod/api-token")
 	assert.ErrorContains(t, err, "prod-api/token")
 	assert.ErrorContains(t, err, "prod-api-token")
+}
+
+func TestStagedVersionIndex(t *testing.T) {
+	t.Parallel()
+	const path = "prod/db/password"
+	for _, tt := range []struct {
+		name, parentPath, stagedPath string
+		legacy                       bool
+		want                         int
+	}{
+		{"matching path", path, path, false, 1},
+		{"legacy Vault", "", "", true, 1},
+		{"different path", "", "prod-db/password", true, -1},
+		{"only temporary path missing", path, "", true, -1},
+		{"provider requiring a path", "", "", false, -1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := contracts.NewMockProvider(gomock.NewController(t))
+			if tt.parentPath == "" && tt.stagedPath == "" {
+				provider.EXPECT().Definition().Return(contracts.ProviderDefinition{LegacyEmptyExternalPath: tt.legacy})
+			}
+			s := Synchronizer{secretProvider: provider}
+			parent := &engine.ExistingSecret{ID: "parent", ExternalPath: tt.parentPath, Versions: []engine.ExistingSecretVersion{
+				{ID: "parent", Managed: true, ExternalID: "2", ExternalPath: tt.parentPath},
+				{ID: "staged", Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
+			}}
+			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}))
+		})
+	}
+}
+
+func TestRejectChangedExternalPath(t *testing.T) {
+	t.Parallel()
+	const oldPath, newPath = "prod/db-password", "prod-db/password"
+	const name = "prod-db-password"
+	provider := contracts.NewMockProvider(gomock.NewController(t))
+	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
+		newPath: {Path: newPath, FullPath: newPath, VersionID: "1"},
+	}, nil)
+	s := Synchronizer{secretProvider: provider, folderDelimiter: secretname.FolderDelimiterDash}
+	payload := &syncPayload{swarmSecretsMap: map[string]*engine.ExistingSecret{
+		name: {ID: "old", Path: name, Managed: true, ExternalPath: oldPath,
+			Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "1", ExternalPath: oldPath}}},
+	}}
+	err := s.loadExternalState(t.Context(), payload)
+	require.ErrorContains(t, err, name)
+	assert.ErrorContains(t, err, oldPath)
+	assert.ErrorContains(t, err, newPath)
+	assert.Nil(t, payload.externalSecrets)
 }
