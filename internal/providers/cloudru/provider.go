@@ -16,6 +16,7 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru/certificateapi"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	smssdk "github.com/cloudru-tech/secret-manager-sdk"
 	"google.golang.org/grpc"
@@ -27,6 +28,10 @@ import (
 type secretServiceClient interface {
 	// Create creates a Cloud.ru Secret Manager secret.
 	Create(context.Context, *v2.CreateSecretRequest, ...grpc.CallOption) (*v2.CreateSecretResponse, error)
+	// AddVersion creates a new version of a Secret Manager secret.
+	AddVersion(context.Context, *v2.AddVersionRequest, ...grpc.CallOption) (*v2.AddVersionResponse, error)
+	// Delete removes a Secret Manager secret.
+	Delete(context.Context, *v2.DeleteSecretRequest, ...grpc.CallOption) (*emptypb.Empty, error)
 	// Search lists Cloud.ru Secret Manager secrets.
 	Search(context.Context, *v2.SearchSecretRequest, ...grpc.CallOption) (*v2.SearchSecretResponse, error)
 	// Access reads a Cloud.ru Secret Manager secret payload.

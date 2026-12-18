@@ -64,6 +64,40 @@ func (p *secretProvider) CreateSecret(
 	}, nil
 }
 
+// CreateSecretVersion adds a version to a Secret Manager secret in the configured scope.
+func (p *Provider) CreateSecretVersion(ctx context.Context, path string, value []byte) (string, error) {
+	_, fullPath, err := p.secrets.createSecretPath(path)
+	if err != nil {
+		return "", err
+	}
+	resp, err := p.secrets.secretService.AddVersion(ctx, &v2.AddVersionRequest{
+		ProjectId: p.secrets.cfg.ProjectID,
+		Path:      fullPath,
+		Payload:   wrapperspb.Bytes(value),
+	})
+	if err != nil {
+		return "", fmt.Errorf("add version to Cloud.ru secret %q: %w", path, err)
+	}
+	return strconv.Itoa(int(resp.GetVersion().GetId())), nil
+}
+
+// DeleteSecret deletes a scoped Secret Manager secret. Force also removes active versions.
+func (p *Provider) DeleteSecret(ctx context.Context, path string, force bool) error {
+	_, fullPath, err := p.secrets.createSecretPath(path)
+	if err != nil {
+		return err
+	}
+	_, err = p.secrets.secretService.Delete(ctx, &v2.DeleteSecretRequest{
+		ProjectId: p.secrets.cfg.ProjectID,
+		Path:      fullPath,
+		Force:     force,
+	})
+	if err != nil {
+		return fmt.Errorf("delete Cloud.ru secret %q: %w", path, err)
+	}
+	return nil
+}
+
 func (p *secretProvider) secretWebURL(path string) string {
 	managerURL := url.URL{
 		Scheme: "https",

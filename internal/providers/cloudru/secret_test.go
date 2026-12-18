@@ -226,6 +226,44 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 	assert.Equal(t, sha256.Sum256([]byte("sensitive")), sha256.Sum256(payload))
 }
 
+func TestSecretVersionAndDeletion(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, path  string
+		omit, force bool
+		wantErr     error
+	}{
+		{name: "relative path", path: "app", omit: true, force: true},
+		{name: "retained root", path: "test/app"},
+		{name: "outside root", path: "other/app", wantErr: contracts.ErrInvalidCreateRequest},
+		{name: "traversal", path: "../app", omit: true, wantErr: contracts.ErrInvalidCreateRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client := NewMocksecretServiceClient(gomock.NewController(t))
+			provider := Provider{secrets: &secretProvider{
+				cfg:           Config{ProjectID: "project", RootFolder: "test", RootFolderOmitPrefix: tt.omit},
+				secretService: client,
+			}}
+			value := []byte("next")
+			if tt.wantErr == nil {
+				client.EXPECT().AddVersion(gomock.Any(), &v2.AddVersionRequest{
+					ProjectId: "project", Path: "test/app", Payload: wrapperspb.Bytes(value),
+				}).Return(&v2.AddVersionResponse{Version: &v2.SecretVersion{Id: 2}}, nil)
+				client.EXPECT().Delete(gomock.Any(), &v2.DeleteSecretRequest{
+					ProjectId: "project", Path: "test/app", Force: tt.force,
+				}).Return(nil, nil)
+			}
+			version, err := provider.CreateSecretVersion(t.Context(), tt.path, value)
+			require.ErrorIs(t, err, tt.wantErr)
+			if tt.wantErr == nil {
+				assert.Equal(t, "2", version)
+			}
+			require.ErrorIs(t, provider.DeleteSecret(t.Context(), tt.path, tt.force), tt.wantErr)
+		})
+	}
+}
+
 func TestProvider_scopeSecretPath(t *testing.T) {
 	t.Parallel()
 

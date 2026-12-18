@@ -17,6 +17,7 @@ import (
 	v2 "github.com/cloudru-tech/secret-manager-sdk/api/v2"
 	gomock "go.uber.org/mock/gomock"
 	grpc "google.golang.org/grpc"
+	emptypb "google.golang.org/protobuf/types/known/emptypb"
 )
 
 // MocksecretServiceClient is a mock of secretServiceClient interface.
@@ -63,6 +64,26 @@ func (mr *MocksecretServiceClientMockRecorder) Access(arg0, arg1 any, arg2 ...an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Access", reflect.TypeOf((*MocksecretServiceClient)(nil).Access), varargs...)
 }
 
+// AddVersion mocks base method.
+func (m *MocksecretServiceClient) AddVersion(arg0 context.Context, arg1 *v2.AddVersionRequest, arg2 ...grpc.CallOption) (*v2.AddVersionResponse, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{arg0, arg1}
+	for _, a := range arg2 {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "AddVersion", varargs...)
+	ret0, _ := ret[0].(*v2.AddVersionResponse)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AddVersion indicates an expected call of AddVersion.
+func (mr *MocksecretServiceClientMockRecorder) AddVersion(arg0, arg1 any, arg2 ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{arg0, arg1}, arg2...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddVersion", reflect.TypeOf((*MocksecretServiceClient)(nil).AddVersion), varargs...)
+}
+
 // Create mocks base method.
 func (m *MocksecretServiceClient) Create(arg0 context.Context, arg1 *v2.CreateSecretRequest, arg2 ...grpc.CallOption) (*v2.CreateSecretResponse, error) {
 	m.ctrl.T.Helper()
@@ -81,6 +102,26 @@ func (mr *MocksecretServiceClientMockRecorder) Create(arg0, arg1 any, arg2 ...an
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{arg0, arg1}, arg2...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Create", reflect.TypeOf((*MocksecretServiceClient)(nil).Create), varargs...)
+}
+
+// Delete mocks base method.
+func (m *MocksecretServiceClient) Delete(arg0 context.Context, arg1 *v2.DeleteSecretRequest, arg2 ...grpc.CallOption) (*emptypb.Empty, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{arg0, arg1}
+	for _, a := range arg2 {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "Delete", varargs...)
+	ret0, _ := ret[0].(*emptypb.Empty)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Delete indicates an expected call of Delete.
+func (mr *MocksecretServiceClientMockRecorder) Delete(arg0, arg1 any, arg2 ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{arg0, arg1}, arg2...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Delete", reflect.TypeOf((*MocksecretServiceClient)(nil).Delete), varargs...)
 }
 
 // Search mocks base method.

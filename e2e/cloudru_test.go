@@ -29,21 +29,64 @@ import (
 	"github.com/swarm-deploy/dockertester"
 )
 
-func TestCloudRUCertificates(t *testing.T) {
+func cloudRUProvider(t *testing.T, ctx context.Context, certificates bool) *cloudru.Provider {
+	t.Helper()
 	for _, key := range []string{"CLOUDRU_PROJECT_ID", "CLOUDRU_IAM_CLIENT_ID", "CLOUDRU_IAM_CLIENT_SECRET"} {
 		if os.Getenv(key) == "" {
-			t.Skipf("set %s to run Cloud.ru Certificate Manager E2E", key)
+			t.Skipf("set %s to run Cloud.ru E2E", key)
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
 	var cfg cloudru.Config
 	require.NoError(t, env.ParseWithOptions(&cfg, env.Options{Prefix: "CLOUDRU_"}))
-	cfg.CertificateManager.Enabled = true
+	cfg.CertificateManager.Enabled = certificates
+	if !certificates && cfg.RootFolder != "" {
+		cfg.RootFolderOmitPrefix = true
+	}
 	provider, err := cloudru.NewProvider(ctx, cfg)
 	require.NoError(t, err)
+	return provider
+}
 
+func TestCloudRUSecretManager(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	provider := cloudRUProvider(t, ctx, false)
+	name := "cs-e2e-" + uuid.NewString()[:12]
+	value := []byte(uuid.NewString())
+	created, err := provider.CreateSecret(ctx, contracts.CreateSecretRequest{
+		Path: name, Value: value, Description: "cloud-secrets E2E",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		// The disposable secret still has active versions.
+		require.NoError(t, provider.DeleteSecret(cleanup, name, true), "delete test secret %s", name)
+		t.Logf("Deleted test secret %s", name)
+	})
+	t.Logf("Created test secret %s", name)
+
+	source := &cloudRUSource{Provider: provider, name: name, fullPath: created.FullPath, kind: "secret", expected: value}
+	first := source.waitVersion(t, ctx, "")
+	require.NotEmpty(t, first.VersionID)
+	require.Equal(t, "cloud-secrets E2E", first.Description)
+	swarm := source.checkInitialSync(t, ctx, first)
+
+	t.Run("rotate", func(t *testing.T) {
+		nextValue := []byte(uuid.NewString())
+		version, err := provider.CreateSecretVersion(ctx, name, nextValue)
+		require.NoError(t, err)
+		require.NotEqual(t, first.VersionID, version)
+		next := source.waitVersion(t, ctx, version)
+		source.expected = nextValue
+		source.checkRotation(t, ctx, swarm, next)
+	})
+}
+
+func TestCloudRUCertificates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	provider := cloudRUProvider(t, ctx, true)
 	name := "cs-e2e-" + uuid.NewString()[:12]
 	domain := name + ".example.com"
 	data, leaf := newCertificate(t, domain)
@@ -58,28 +101,12 @@ func TestCloudRUCertificates(t *testing.T) {
 	})
 	t.Logf("Imported test certificate %s", name)
 
-	source := &testCertificateSource{Provider: provider, name: "certs-" + name, fullPath: "certificate-manager/" + cert.ID}
-	var swarm *sync.Synchronizer
-	if os.Getenv("CS_E2E") == "1" {
-		swarm = certificateSwarm(t, ctx, source)
+	source := &cloudRUSource{
+		Provider: provider, name: "certs-" + name, fullPath: "certificate-manager/" + cert.ID, kind: "certificate", expected: leaf,
 	}
-
 	first := source.waitVersion(t, ctx, "")
 	require.Equal(t, domain, first.Labels["certificate.domains"])
-	require.Equal(t, source.name, first.Path)
-	source.leaf = leaf
-	if swarm == nil {
-		_, err = source.GetSecretPayload(ctx, first)
-		require.NoError(t, err)
-	} else {
-		result, syncErr := swarm.Sync(ctx)
-		require.NoError(t, syncErr)
-		require.Equal(t, 1, result.Created)
-		result, syncErr = swarm.Sync(ctx)
-		require.NoError(t, syncErr)
-		require.Equal(t, 1, result.Skipped)
-	}
-	require.Equal(t, 1, source.reads)
+	swarm := source.checkInitialSync(t, ctx, first)
 
 	t.Run("rotate", func(t *testing.T) {
 		nextData, nextLeaf := newCertificate(t, domain)
@@ -88,44 +115,39 @@ func TestCloudRUCertificates(t *testing.T) {
 		require.NotEmpty(t, version.ID.String())
 		next := source.waitVersion(t, ctx, cert.ID+"-"+version.ID.String())
 		require.NotEqual(t, first.VersionID, next.VersionID)
-		require.Equal(t, first.Path, next.Path)
-		source.leaf = nextLeaf
-		if swarm == nil {
-			_, readErr := source.GetSecretPayload(ctx, next)
-			require.NoError(t, readErr)
-		} else {
-			result, syncErr := swarm.Sync(ctx)
-			require.NoError(t, syncErr)
-			require.Equal(t, 1, result.Updated)
-		}
-		require.Equal(t, 2, source.reads)
+		source.expected = nextLeaf
+		source.checkRotation(t, ctx, swarm, next)
 	})
 }
 
-// Restrict synchronization to the certificate imported by this test, even in a shared project.
-type testCertificateSource struct {
+// Only sync the object created by this test, even in a shared project.
+type cloudRUSource struct {
 	contracts.Provider
-	name, fullPath string
-	leaf           []byte
-	reads          int
+	name, fullPath, kind string
+	expected             []byte
+	reads                int
 }
 
-func (s *testCertificateSource) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
+func (s *cloudRUSource) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
 	secrets, err := s.Provider.ListSecrets(ctx)
 	if err != nil {
 		return nil, err
 	}
-	secret, ok := secrets[s.name]
+	key := s.name
+	if s.kind == "secret" {
+		key = s.fullPath
+	}
+	secret, ok := secrets[key]
 	if !ok {
 		return map[string]contracts.Secret{}, nil
 	}
-	if secret.FullPath != s.fullPath || secret.Labels["type"] != "certificate" {
-		return nil, fmt.Errorf("unexpected source for test certificate %q", s.name)
+	if secret.Path != s.name || secret.FullPath != s.fullPath || secret.Labels["type"] != s.kind {
+		return nil, fmt.Errorf("unexpected source for test %s %q", s.kind, s.name)
 	}
 	return map[string]contracts.Secret{s.name: secret}, nil
 }
 
-func (s *testCertificateSource) waitVersion(t *testing.T, ctx context.Context, version string) contracts.Secret {
+func (s *cloudRUSource) waitVersion(t *testing.T, ctx context.Context, version string) contracts.Secret {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -144,23 +166,59 @@ func (s *testCertificateSource) waitVersion(t *testing.T, ctx context.Context, v
 	}
 }
 
-func (s *testCertificateSource) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
+func (s *cloudRUSource) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
 	s.reads++
-	bundle, err := s.Provider.GetSecretPayload(ctx, secret)
+	payload, err := s.Provider.GetSecretPayload(ctx, secret)
 	if err != nil {
 		return nil, err
 	}
-	pair, err := tls.X509KeyPair(bundle, bundle)
-	if err != nil {
-		return nil, err
+	got := payload
+	if s.kind == "certificate" {
+		pair, err := tls.X509KeyPair(payload, payload)
+		if err != nil {
+			return nil, err
+		}
+		got = pair.Certificate[0]
 	}
-	if !bytes.Equal(s.leaf, pair.Certificate[0]) {
-		return nil, fmt.Errorf("unexpected leaf certificate for %s", secret.VersionID)
+	if !bytes.Equal(s.expected, got) {
+		return nil, fmt.Errorf("unexpected %s payload for version %s", s.kind, secret.VersionID)
 	}
-	return bundle, nil
+	return payload, nil
 }
 
-func certificateSwarm(t *testing.T, ctx context.Context, source *testCertificateSource) *sync.Synchronizer {
+func (s *cloudRUSource) checkInitialSync(t *testing.T, ctx context.Context, first contracts.Secret) *sync.Synchronizer {
+	t.Helper()
+	if os.Getenv("CS_E2E") != "1" {
+		_, err := s.GetSecretPayload(ctx, first)
+		require.NoError(t, err)
+		return nil
+	}
+	swarm := cloudRUSwarm(t, ctx, s)
+	result, err := swarm.Sync(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Created)
+	require.Equal(t, 1, s.reads)
+	result, err = swarm.Sync(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Skipped)
+	require.Equal(t, 1, s.reads)
+	return swarm
+}
+
+func (s *cloudRUSource) checkRotation(t *testing.T, ctx context.Context, swarm *sync.Synchronizer, next contracts.Secret) {
+	t.Helper()
+	if swarm == nil {
+		_, err := s.GetSecretPayload(ctx, next)
+		require.NoError(t, err)
+	} else {
+		result, err := swarm.Sync(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.Updated)
+	}
+	require.Equal(t, 2, s.reads)
+}
+
+func cloudRUSwarm(t *testing.T, ctx context.Context, source *cloudRUSource) *sync.Synchronizer {
 	t.Helper()
 	client, err := dock.New(dock.FromEnv, dock.WithAPIVersionFromEnv())
 	require.NoError(t, err)
