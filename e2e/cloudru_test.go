@@ -8,10 +8,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
+	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +62,10 @@ func TestCloudRUCertificates(t *testing.T) {
 		t.Logf("Deleted test certificate %s", name)
 	})
 	t.Logf("Imported test certificate %s", name)
+
+	original := http.DefaultTransport
+	http.DefaultTransport = &certificateFieldProbe{RoundTripper: original, t: t, prefix: "/v1/certificate/" + url.PathEscape(cert.ID) + "/"}
+	defer func() { http.DefaultTransport = original }()
 
 	source := &testCertificateSource{Provider: provider, name: "certs-" + name, fullPath: "certificate-manager/" + cert.ID}
 	var swarm *sync.Synchronizer
@@ -189,10 +198,111 @@ func newCertificate(t *testing.T, domain string) (certificateapi.PEM, []byte) {
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true,
 	}
-	leaf, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	issuerKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	issuer := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "E2E Issuer"}, IsCA: true,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, NotBefore: template.NotBefore, NotAfter: template.NotAfter,
+	}
+	rootKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	root := *issuer
+	root.SerialNumber = big.NewInt(1)
+	root.Subject.CommonName = "E2E Root"
+	intermediate, err := x509.CreateCertificate(rand.Reader, issuer, &root, &issuerKey.PublicKey, rootKey)
+	require.NoError(t, err)
+	issuer, err = x509.ParseCertificate(intermediate)
+	require.NoError(t, err)
+	leaf, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, issuerKey)
 	require.NoError(t, err)
 	return certificateapi.PEM{
-		ServerCertificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}),
-		PrivateKey:        pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+		IntermediateCertificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate}),
+		ServerCertificate:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}),
+		PrivateKey:              pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
 	}, leaf
+}
+
+// Temporary E2E-only inspection of the newly imported certificate.
+type certificateFieldProbe struct {
+	http.RoundTripper
+	t      *testing.T
+	prefix string
+}
+
+func (p *certificateFieldProbe) RoundTrip(req *http.Request) (*http.Response, error) {
+	path, own := strings.CutPrefix(req.URL.EscapedPath(), p.prefix)
+	if req.Method != http.MethodGet || !own {
+		return p.RoundTripper.RoundTrip(req)
+	}
+	switch {
+	case path == "versions":
+		page := req.Clone(req.Context())
+		q := page.URL.Query()
+		q.Set("pageSize", "1")
+		page.URL.RawQuery = q.Encode()
+		return p.inspect(page, "ListVersions")
+	case strings.HasSuffix(path, ":private_key"):
+		// Fetch public details explicitly even when ListVersions contains the PEM.
+		public := req.Clone(req.Context())
+		public.URL.Path = strings.TrimSuffix(public.URL.Path, ":private_key")
+		public.URL.RawPath = ""
+		resp, err := p.inspect(public, "GetVersion")
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+		return p.inspect(req, "GetPrivateKey")
+	default:
+		return p.inspect(req, "GetVersion")
+	}
+}
+
+func (p *certificateFieldProbe) inspect(req *http.Request, method string) (*http.Response, error) {
+	resp, err := p.RoundTripper.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	data, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return resp, nil
+	}
+	p.names(method, fields)
+	if method == "ListVersions" {
+		var items []map[string]json.RawMessage
+		if json.Unmarshal(fields["versions"], &items) == nil {
+			for _, item := range items {
+				p.names("ListVersions.versions[]", item)
+			}
+		}
+	}
+	if method == "GetPrivateKey" {
+		var v map[string]json.RawMessage
+		if json.Unmarshal(fields["version"], &v) == nil {
+			p.names("GetPrivateKey.version", v)
+		}
+	}
+	return resp, nil
+}
+
+// Emit only literal field names from the known schema, never data supplied by the server.
+func (p *certificateFieldProbe) names(method string, object map[string]json.RawMessage) {
+	var keys []string
+	for _, key := range []string{
+		"versions", "nextPageToken", "next_page_token", "version", "privateKey", "private_key",
+		"id", "certificateId", "certificate_id", "enabled", "status", "serverCertificate", "server_certificate",
+		"intermediateCertificate", "intermediate_certificate", "expiresAt", "expires_at", "dnsNames", "dns_names",
+		"commonName", "common_name", "issuer", "authorityKeyId", "authority_key_id", "createdAt", "created_at",
+		"errorCode", "error_code", "privateKeyAlgorithm", "private_key_algorithm",
+	} {
+		if _, ok := object[key]; ok {
+			keys = append(keys, key)
+		}
+	}
+	p.t.Logf("CM_FIELDS %s %s", method, strings.Join(keys, ","))
 }
