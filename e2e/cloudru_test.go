@@ -8,19 +8,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
-	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/caarlos0/env/v11"
-	iam "github.com/cloudru-tech/iam-sdk/api/auth/v1"
 	"github.com/google/uuid"
 	dock "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -32,8 +27,6 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 	"github.com/swarm-deploy/cloud-secrets/internal/sync"
 	"github.com/swarm-deploy/dockertester"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 )
 
 func TestCloudRUCertificates(t *testing.T) {
@@ -48,23 +41,19 @@ func TestCloudRUCertificates(t *testing.T) {
 	var cfg cloudru.Config
 	require.NoError(t, env.ParseWithOptions(&cfg, env.Options{Prefix: "CLOUDRU_"}))
 	cfg.CertificateManager.Enabled = true
-	require.NoError(t, cfg.ResolveEndpoints(ctx))
 	provider, err := cloudru.NewProvider(ctx, cfg)
 	require.NoError(t, err)
-	api := newCertificateAdmin(t, ctx, cfg)
 
 	name := "cs-e2e-" + uuid.NewString()[:12]
 	domain := name + ".example.com"
-	body, leaf := newCertificate(t, domain)
-	body["name"], body["projectId"] = name, cfg.ProjectID
-	var cert certificateapi.Certificate
-	require.NoError(t, api.request(ctx, http.MethodPost, "", body, &cert))
+	data, leaf := newCertificate(t, domain)
+	cert, err := provider.CreateCertificate(ctx, name, data)
+	require.NoError(t, err)
 	require.NotEmpty(t, cert.ID)
-	path := "/" + url.PathEscape(cert.ID)
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		require.NoError(t, api.request(cleanup, http.MethodDelete, path, nil, nil), "delete test certificate %s", cert.ID)
+		require.NoError(t, provider.DeleteCertificate(cleanup, cert.ID), "delete test certificate %s", cert.ID)
 	})
 
 	source := &testCertificateSource{Provider: provider, name: "certs-" + name, fullPath: "certificate-manager/" + cert.ID}
@@ -91,10 +80,9 @@ func TestCloudRUCertificates(t *testing.T) {
 	require.Equal(t, 1, source.reads)
 
 	t.Run("rotate", func(t *testing.T) {
-		body, nextLeaf := newCertificate(t, domain)
-		body["enabled"] = true
-		var version certificateapi.Version
-		require.NoError(t, api.request(ctx, http.MethodPost, path+"/version", body, &version))
+		nextData, nextLeaf := newCertificate(t, domain)
+		version, createErr := provider.CreateCertificateVersion(ctx, cert.ID, nextData)
+		require.NoError(t, createErr)
 		require.NotEmpty(t, version.ID.String())
 		next := source.waitVersion(t, ctx, cert.ID+"-"+version.ID.String())
 		require.NotEqual(t, first.VersionID, next.VersionID)
@@ -184,7 +172,7 @@ func certificateSwarm(t *testing.T, ctx context.Context, source *testCertificate
 	return sync.NewSynchronizer(engine.NewDockerClient(client, group.Docker), source, group.Secrets, false, secretname.FolderDelimiterDash)
 }
 
-func newCertificate(t *testing.T, domain string) (map[string]any, []byte) {
+func newCertificate(t *testing.T, domain string) (certificateapi.PEM, []byte) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -197,55 +185,8 @@ func newCertificate(t *testing.T, domain string) (map[string]any, []byte) {
 	}
 	leaf, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	require.NoError(t, err)
-	// encoding/json encodes []byte as Base64 as required by the import and version APIs.
-	return map[string]any{
-		"serverCertificate": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}),
-		"privateKey":        pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+	return certificateapi.PEM{
+		ServerCertificate: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}),
+		PrivateKey:        pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
 	}, leaf
-}
-
-// Write access is confined to the E2E fixture. The production client only reads certificates.
-type certificateAdmin struct {
-	endpoint, token string
-}
-
-func newCertificateAdmin(t *testing.T, ctx context.Context, cfg cloudru.Config) certificateAdmin {
-	t.Helper()
-	conn, err := grpc.NewClient(cfg.IAM.Address, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS13})))
-	require.NoError(t, err)
-	defer conn.Close()
-	token, err := iam.NewAuthServiceClient(conn).GetToken(ctx, &iam.GetTokenRequest{KeyId: cfg.IAM.ClientID, Secret: cfg.IAM.ClientSecret})
-	require.NoError(t, err)
-	endpoint := strings.TrimRight(cfg.CertificateManager.Address, "/")
-	if !strings.Contains(endpoint, "://") {
-		endpoint = "https://" + endpoint
-	}
-	return certificateAdmin{endpoint: endpoint + "/v1/certificate", token: token.GetAccessToken()}
-}
-
-func (a certificateAdmin) request(ctx context.Context, method, path string, body map[string]any, out any) error {
-	var data bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&data).Encode(body); err != nil {
-			return err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.endpoint+path, &data)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
-	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
-	}
-	return nil
 }

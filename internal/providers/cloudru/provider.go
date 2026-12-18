@@ -38,6 +38,8 @@ type iamTokenClient interface {
 	GetToken(context.Context, *iamAuthV1.GetTokenRequest, ...grpc.CallOption) (*iamAuthV1.GetTokenResponse, error)
 }
 
+var errCertificateManagerDisabled = errors.New("certificate manager is disabled")
+
 type Provider struct {
 	secrets      *secretProvider
 	certificates *certificateProvider
@@ -50,7 +52,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 
 	slog.InfoContext(ctx, "[cloudru] resolving endpoints")
 
-	if err := cfg.ResolveEndpoints(ctx); err != nil {
+	if err := cfg.resolveEndpoints(ctx); err != nil {
 		return nil, fmt.Errorf("resolve endpoints: %w", err)
 	}
 
@@ -61,6 +63,34 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 
 func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretRequest) (contracts.Secret, error) {
 	return p.secrets.CreateSecret(ctx, req)
+}
+
+// CreateCertificate imports a certificate and its private key into the configured project.
+func (p *Provider) CreateCertificate(
+	ctx context.Context, name string, data certificateapi.PEM,
+) (certificateapi.Certificate, error) {
+	if p.certificates == nil {
+		return certificateapi.Certificate{}, errCertificateManagerDisabled
+	}
+	return p.certificates.client.ImportCertificate(ctx, p.certificates.projectID, name, data)
+}
+
+// CreateCertificateVersion adds an enabled version to an imported certificate.
+func (p *Provider) CreateCertificateVersion(
+	ctx context.Context, certificateID string, data certificateapi.PEM,
+) (certificateapi.Version, error) {
+	if p.certificates == nil {
+		return certificateapi.Version{}, errCertificateManagerDisabled
+	}
+	return p.certificates.client.CreateVersion(ctx, certificateID, data)
+}
+
+// DeleteCertificate removes the specified certificate from Certificate Manager.
+func (p *Provider) DeleteCertificate(ctx context.Context, certificateID string) error {
+	if p.certificates == nil {
+		return errCertificateManagerDisabled
+	}
+	return p.certificates.client.DeleteCertificate(ctx, certificateID)
 }
 
 func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
@@ -89,7 +119,7 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 func (p *Provider) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
 	if secret.Labels["type"] == "certificate" {
 		if p.certificates == nil {
-			return nil, errors.New("certificate manager is disabled")
+			return nil, errCertificateManagerDisabled
 		}
 		return p.certificates.GetSecretPayload(ctx, secret)
 	}
@@ -106,8 +136,7 @@ func (p *Provider) Definition() contracts.ProviderDefinition {
 	}
 }
 
-// ResolveEndpoints fills in Cloud.ru API addresses using service discovery.
-func (cfg *Config) ResolveEndpoints(ctx context.Context) error {
+func (cfg *Config) resolveEndpoints(ctx context.Context) error {
 	discoverCertificate := cfg.CertificateManager.Enabled && cfg.CertificateManager.Address == ""
 	if discoverCertificate {
 		cfg.CertificateManager.Address = certificateapi.DefaultAddress

@@ -1,7 +1,8 @@
-// Package certificateapi implements only the Certificate Manager reads used by cloud-secrets.
+// Package certificateapi implements the Cloud.ru Certificate Manager API used by cloud-secrets.
 package certificateapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,16 @@ type Material struct {
 	Version Version `json:"version"`
 }
 
+// PEM contains raw PEM blocks. The JSON encoder Base64-encodes each field for Cloud.ru.
+type PEM struct {
+	// ServerCertificate is the leaf certificate.
+	ServerCertificate []byte `json:"serverCertificate"`
+	// IntermediateCertificate is the optional issuer chain.
+	IntermediateCertificate []byte `json:"intermediateCertificate,omitempty"`
+	// PrivateKey is the matching private key.
+	PrivateKey []byte `json:"privateKey"` // #nosec G117 -- Required by the Certificate Manager import API.
+}
+
 // Client is a small handwritten HTTP client, sharing the provider's IAM token cache.
 type Client struct {
 	address string
@@ -67,6 +78,38 @@ func NewClient(address string, httpClient *http.Client, token func(context.Conte
 		return nil, errors.New("invalid Certificate Manager HTTP address")
 	}
 	return &Client{address: strings.TrimRight(address, "/"), http: httpClient, token: token}, nil
+}
+
+// ImportCertificate creates an imported certificate in the given project.
+func (c *Client) ImportCertificate(ctx context.Context, projectID, name string, data PEM) (Certificate, error) {
+	body := struct {
+		// ProjectID is the target Cloud.ru project.
+		ProjectID string `json:"projectId"`
+		// Name is the display name for the imported certificate.
+		Name string `json:"name"`
+		PEM
+	}{ProjectID: projectID, Name: name, PEM: data}
+	var cert Certificate
+	err := c.request(ctx, http.MethodPost, "/v1/certificate", body, &cert)
+	return cert, err
+}
+
+// CreateVersion adds an enabled version to an imported certificate.
+func (c *Client) CreateVersion(ctx context.Context, certificateID string, data PEM) (Version, error) {
+	body := struct {
+		// Enabled activates the new version on creation.
+		Enabled bool `json:"enabled"`
+		PEM
+	}{Enabled: true, PEM: data}
+	var version Version
+	path := "/v1/certificate/" + url.PathEscape(certificateID) + "/version"
+	err := c.request(ctx, http.MethodPost, path, body, &version)
+	return version, err
+}
+
+// DeleteCertificate removes a certificate by ID without forcing removal of an in-use certificate.
+func (c *Client) DeleteCertificate(ctx context.Context, certificateID string) error {
+	return c.request(ctx, http.MethodDelete, "/v1/certificate/"+url.PathEscape(certificateID), nil, nil)
 }
 
 // ListCertificates lists all active certificates; this API has no pagination.
@@ -127,13 +170,29 @@ func (c *Client) GetMaterial(ctx context.Context, certificateID, versionID strin
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, response any) error {
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	return c.request(ctx, http.MethodGet, path, nil, response)
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body, response any) error {
 	token, err := c.token(ctx)
 	if err != nil {
 		return fmt.Errorf("get IAM token for Certificate Manager: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.address+path+"?"+query.Encode(), http.NoBody)
+	var data bytes.Buffer
+	if body != nil {
+		if err = json.NewEncoder(&data).Encode(body); err != nil {
+			return fmt.Errorf("encode Certificate Manager request: %w", err)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.address+path, &data)
 	if err != nil {
 		return fmt.Errorf("construct Certificate Manager request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -142,9 +201,13 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, respons
 		return fmt.Errorf("request Certificate Manager: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices ||
+		(method == http.MethodGet && resp.StatusCode != http.StatusOK) {
 		// API error bodies may contain sensitive certificate material; do not include them.
 		return fmt.Errorf("Certificate Manager returned HTTP %d", resp.StatusCode)
+	}
+	if response == nil {
+		return nil
 	}
 	if err = json.NewDecoder(resp.Body).Decode(response); err != nil {
 		return fmt.Errorf("decode Certificate Manager response: %w", err)
