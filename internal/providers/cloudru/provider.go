@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	iamAuthV1 "github.com/cloudru-tech/iam-sdk/api/auth/v1"
@@ -40,36 +39,61 @@ type iamTokenClient interface {
 }
 
 type Provider struct {
-	cfg Config
-
-	secretService       secretServiceClient
-	certificateManager  *certificateapi.Client
-	certificateMu       sync.RWMutex
-	certificatePayloads map[string][]byte
+	secrets      *secretProvider
+	certificates *certificateProvider
 }
 
 func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
-	p := &Provider{
-		cfg: cfg,
-	}
-
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
 	slog.InfoContext(ctx, "[cloudru] resolving endpoints")
 
-	if err := p.resolveEndpoints(ctx); err != nil {
+	if err := cfg.ResolveEndpoints(ctx); err != nil {
 		return nil, fmt.Errorf("resolve endpoints: %w", err)
 	}
 
 	slog.InfoContext(ctx, "[cloudru] endpoints resolved")
 
-	if err := p.initSecretManagerClient(); err != nil {
-		return nil, fmt.Errorf("init secret manager client: %w", err)
-	}
+	return initProviders(cfg)
+}
 
-	return p, nil
+func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretRequest) (contracts.Secret, error) {
+	return p.secrets.CreateSecret(ctx, req)
+}
+
+func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
+	secrets, err := p.secrets.ListSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.certificates == nil {
+		return secrets, nil
+	}
+	certificates, err := p.certificates.ListSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, secret := range certificates {
+		// Guard against overwriting a map entry. The synchronizer checks final Docker names.
+		if existing, exists := secrets[secret.Path]; exists {
+			return nil, fmt.Errorf("certificate secret name collision at %q between %q and %q",
+				secret.Path, existing.FullPath, secret.FullPath)
+		}
+		secrets[secret.Path] = secret
+	}
+	return secrets, nil
+}
+
+func (p *Provider) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
+	if secret.Labels["type"] == "certificate" {
+		if p.certificates == nil {
+			return nil, errors.New("certificate manager is disabled")
+		}
+		return p.certificates.GetSecretPayload(ctx, secret)
+	}
+	return p.secrets.GetSecretPayload(ctx, secret.Path)
 }
 
 func (p *Provider) Definition() contracts.ProviderDefinition {
@@ -77,24 +101,25 @@ func (p *Provider) Definition() contracts.ProviderDefinition {
 		Name: "Cloud.ru",
 		Links: contracts.Links{
 			Doc:     "https://cloud.ru/docs/scsm/ug/index",
-			Manager: "https://console.cloud.ru/spa/secret-manager/list?projectId=" + url.QueryEscape(p.cfg.ProjectID),
+			Manager: "https://console.cloud.ru/spa/secret-manager/list?projectId=" + url.QueryEscape(p.secrets.cfg.ProjectID),
 		},
 	}
 }
 
-func (p *Provider) resolveEndpoints(ctx context.Context) error {
-	discoverCertificate := p.cfg.CertificateManager.Enabled && p.cfg.CertificateManager.Address == ""
+// ResolveEndpoints fills in Cloud.ru API addresses using service discovery.
+func (cfg *Config) ResolveEndpoints(ctx context.Context) error {
+	discoverCertificate := cfg.CertificateManager.Enabled && cfg.CertificateManager.Address == ""
 	if discoverCertificate {
-		p.cfg.CertificateManager.Address = certificateapi.DefaultAddress
+		cfg.CertificateManager.Address = certificateapi.DefaultAddress
 	}
-	if p.cfg.IAM.Address != "" && p.cfg.CSM.Address != "" {
+	if cfg.IAM.Address != "" && cfg.CSM.Address != "" {
 		return nil
 	}
 
 	discoveryURL := EndpointsURI
-	if p.cfg.DiscoveryURL != "" {
+	if cfg.DiscoveryURL != "" {
 		var u *url.URL
-		u, err := url.Parse(p.cfg.DiscoveryURL)
+		u, err := url.Parse(cfg.DiscoveryURL)
 		if err != nil {
 			return fmt.Errorf("parse discovery URL: %w", err)
 		}
@@ -103,7 +128,7 @@ func (p *Provider) resolveEndpoints(ctx context.Context) error {
 			return fmt.Errorf("invalid scheme in discovery URL, expected http or https, got %s", u.Scheme)
 		}
 
-		discoveryURL = p.cfg.DiscoveryURL
+		discoveryURL = cfg.DiscoveryURL
 	}
 
 	endpoints, err := getEndpoints(ctx, discoveryURL)
@@ -121,11 +146,11 @@ func (p *Provider) resolveEndpoints(ctx context.Context) error {
 		return errors.New("iam API is not available")
 	}
 
-	p.cfg.CSM.Address = smEndpoint.Address
-	p.cfg.IAM.Address = iamEndpoint.Address
+	cfg.CSM.Address = smEndpoint.Address
+	cfg.IAM.Address = iamEndpoint.Address
 	if cmEndpoint := endpoints.Get("certificate-manager"); cmEndpoint != nil &&
 		discoverCertificate {
-		p.cfg.CertificateManager.Address = cmEndpoint.Address
+		cfg.CertificateManager.Address = cmEndpoint.Address
 	}
 
 	return nil
@@ -137,25 +162,25 @@ const (
 	certificateHTTPTimeout = 30 * time.Second
 )
 
-func (p *Provider) initSecretManagerClient() error {
+func initProviders(cfg Config) (*Provider, error) {
 	iamConn, err := grpc.NewClient(
-		p.cfg.IAM.Address,
+		cfg.IAM.Address,
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS13})),
 		grpcx.WithUserAgent(),
 	)
 	if err != nil {
-		return fmt.Errorf("create iam grpc client: %w", err)
+		return nil, fmt.Errorf("create iam grpc client: %w", err)
 	}
 
 	iamClient := iamAuthV1.NewAuthServiceClient(iamConn)
 
 	interceptor := iamInterceptor{
 		iamClient:    iamClient,
-		accessKey:    p.cfg.IAM.ClientID,
-		accessSecret: p.cfg.IAM.ClientSecret,
+		accessKey:    cfg.IAM.ClientID,
+		accessSecret: cfg.IAM.ClientSecret,
 	}
 
-	smsClient, err := smssdk.New(&smssdk.Config{Host: p.cfg.CSM.Address},
+	smsClient, err := smssdk.New(&smssdk.Config{Host: cfg.CSM.Address},
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
 			Time:                keepaliveTime,
 			Timeout:             keepaliveTimeout,
@@ -165,18 +190,18 @@ func (p *Provider) initSecretManagerClient() error {
 		grpc.WithUnaryInterceptor(interceptor.intercept()),
 	)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("init secret manager client: %w", err)
 	}
 
-	p.secretService = smsClient.V2.SecretService
-	if p.cfg.CertificateManager.Enabled {
-		cmClient, cmErr := certificateapi.NewClient(p.cfg.CertificateManager.Address,
+	p := &Provider{secrets: &secretProvider{cfg: cfg, secretService: smsClient.V2.SecretService}}
+	if cfg.CertificateManager.Enabled {
+		cmClient, cmErr := certificateapi.NewClient(cfg.CertificateManager.Address,
 			&http.Client{Timeout: certificateHTTPTimeout}, interceptor.getOrCreateToken)
 		if cmErr != nil {
-			return cmErr
+			return nil, cmErr
 		}
-		p.certificateManager = cmClient
+		p.certificates = &certificateProvider{client: cmClient, projectID: cfg.ProjectID}
 	}
 
-	return nil
+	return p, nil
 }

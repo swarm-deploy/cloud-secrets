@@ -2,9 +2,11 @@ package cloudru
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -20,7 +22,15 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
-const certificatePrefix = "certs-"
+const (
+	certificatePrefix = "certs-"
+	certificateSource = "certificate-manager/"
+)
+
+type certificateProvider struct {
+	client    *certificateapi.Client
+	projectID string
+}
 
 // The prefix already starts with a letter. Swarm also requires an alphanumeric last character.
 var certificateNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]*[A-Za-z0-9]$`)
@@ -35,12 +45,12 @@ func validateCertificateName(name string) error {
 	return nil
 }
 
-func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contracts.Secret) error {
-	certificates, err := p.certificateManager.ListCertificates(ctx, p.cfg.ProjectID)
+func (p *certificateProvider) ListSecrets(ctx context.Context) ([]contracts.Secret, error) {
+	certificates, err := p.client.ListCertificates(ctx, p.projectID)
 	if err != nil {
-		return fmt.Errorf("list certificates: %w", err)
+		return nil, fmt.Errorf("list certificates: %w", err)
 	}
-	payloads := make(map[string][]byte, len(certificates))
+	secrets := make([]contracts.Secret, 0, len(certificates))
 	for _, certificate := range certificates {
 		if nameErr := validateCertificateName(certificate.Name); nameErr != nil {
 			slog.ErrorContext(ctx, "[cloudru] skipping certificate with invalid Docker secret name",
@@ -48,70 +58,97 @@ func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contr
 				slog.Any("err", nameErr))
 			continue
 		}
-		secret, value, loadErr := p.loadCertificate(ctx, certificate)
+		secret, loadErr := p.loadCertificate(ctx, certificate)
 		if loadErr != nil {
-			return fmt.Errorf("load certificate %q: %w", certificate.ID, loadErr)
+			return nil, fmt.Errorf("load certificate %q: %w", certificate.ID, loadErr)
 		}
-		if value == nil {
-			continue
+		if secret.VersionID != "" {
+			secrets = append(secrets, secret)
 		}
-		// Guard against overwriting a map entry. The synchronizer checks final Docker names.
-		if existing, exists := secrets[secret.Path]; exists {
-			return fmt.Errorf("certificate secret name collision at %q between %q and %q",
-				secret.Path, existing.FullPath, secret.FullPath)
-		}
-		secrets[secret.Path] = secret
-		payloads[secret.Path] = value
 	}
-	// Publish only validated bundles from a successful listing.
-	p.certificateMu.Lock()
-	p.certificatePayloads = payloads
-	p.certificateMu.Unlock()
-	return nil
+	return secrets, nil
 }
 
-func (p *Provider) loadCertificate(
+func (p *certificateProvider) loadCertificate(
 	ctx context.Context, certificate certificateapi.Certificate,
-) (contracts.Secret, []byte, error) {
+) (contracts.Secret, error) {
 	if certificate.ID == "" {
-		return contracts.Secret{}, nil, errors.New("missing certificate ID")
+		return contracts.Secret{}, errors.New("missing certificate ID")
 	}
-	versions, err := p.certificateManager.ListVersions(ctx, certificate.ID)
+	versions, err := p.client.ListVersions(ctx, certificate.ID)
 	if err != nil {
-		return contracts.Secret{}, nil, err
+		return contracts.Secret{}, err
 	}
-	candidates, err := activeCertificateVersions(versions, time.Now())
+	now := time.Now()
+	candidates, err := activeCertificateVersions(versions, now)
 	if err != nil {
-		return contracts.Secret{}, nil, err
+		return contracts.Secret{}, err
 	}
-	for _, id := range candidates {
-		versionID := strconv.FormatUint(id, 10)
-		material, getErr := p.certificateManager.GetMaterial(ctx, certificate.ID, versionID)
-		if getErr != nil {
-			return contracts.Secret{}, nil, getErr
+	for _, candidate := range candidates {
+		version := candidate.version
+		// Some list responses may omit the public PEM. Never request a key during discovery.
+		if version.ServerCertificate == "" {
+			version, err = p.client.GetVersion(ctx, certificate.ID, candidate.version.ID.String())
+			if err != nil {
+				return contracts.Secret{}, err
+			}
 		}
-		if material.Version.ID.String() != versionID ||
-			(material.Version.CertificateID != "" && material.Version.CertificateID != certificate.ID) {
-			return contracts.Secret{}, nil, errors.New("certificate material belongs to a different version")
+		if err = checkVersion(version, certificate.ID, candidate.version.ID.String()); err != nil {
+			return contracts.Secret{}, err
 		}
-		if !usableCertificateVersion(material.Version) {
-			return contracts.Secret{}, nil, errors.New("selected certificate version is no longer usable")
+		leaf, _, parseErr := parseCertificateChain(version)
+		if parseErr != nil {
+			return contracts.Secret{}, parseErr
 		}
-		// Only the leaf gives us NotBefore. Try an older version if this one is outside its validity period.
-		secret, value, mapErr := mapCertificate(certificate, material, time.Now())
-		if mapErr != nil || value != nil {
-			return secret, value, mapErr
+		if !leaf.NotAfter.After(now) || leaf.NotBefore.After(now) {
+			continue
 		}
+		return mapCertificate(certificate, version, leaf), nil
 	}
-	return contracts.Secret{}, nil, nil
+	return contracts.Secret{}, nil
+}
+
+func (p *certificateProvider) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
+	id, ok := strings.CutPrefix(secret.FullPath, certificateSource)
+	if !ok || id == "" {
+		return nil, errors.New("missing certificate ID")
+	}
+	versionID, ok := strings.CutPrefix(secret.VersionID, id+"-")
+	number, err := strconv.ParseUint(versionID, 10, 64)
+	if !ok || err != nil || number == 0 {
+		return nil, errors.New("invalid certificate version ID")
+	}
+	material, err := p.client.GetMaterial(ctx, id, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkVersion(material.Version, id, versionID); err != nil {
+		return nil, err
+	}
+	return certificateBundle(material, time.Now())
+}
+
+func checkVersion(version certificateapi.Version, certificateID, versionID string) error {
+	if version.ID.String() != versionID || (version.CertificateID != "" && version.CertificateID != certificateID) {
+		return errors.New("certificate material belongs to a different version")
+	}
+	if !usableCertificateVersion(version) {
+		return errors.New("selected certificate version is no longer usable")
+	}
+	return nil
 }
 
 func usableCertificateVersion(version certificateapi.Version) bool {
 	return version.Enabled && (version.Status == "VERSION_STATUS_READY" || version.Status == "VERSION_STATUS_WARNING")
 }
 
-func activeCertificateVersions(versions []certificateapi.Version, now time.Time) ([]uint64, error) {
-	var ids []uint64
+type certificateCandidate struct {
+	id      uint64
+	version certificateapi.Version
+}
+
+func activeCertificateVersions(versions []certificateapi.Version, now time.Time) ([]certificateCandidate, error) {
+	var candidates []certificateCandidate
 	for _, version := range versions {
 		if !usableCertificateVersion(version) {
 			continue
@@ -127,36 +164,19 @@ func activeCertificateVersions(versions []certificateapi.Version, now time.Time)
 		if err != nil || id == 0 {
 			return nil, errors.New("invalid certificate version ID")
 		}
-		ids = append(ids, id)
+		candidates = append(candidates, certificateCandidate{id: id, version: version})
 	}
-	slices.Sort(ids)
-	slices.Reverse(ids)
-	return ids, nil
+	slices.SortFunc(candidates, func(a, b certificateCandidate) int { return cmp.Compare(b.id, a.id) })
+	return candidates, nil
 }
 
 func mapCertificate(
-	certificate certificateapi.Certificate, material certificateapi.Material, now time.Time,
-) (contracts.Secret, []byte, error) {
-	server := strings.TrimSpace(material.Version.ServerCertificate)
-	if server == "" {
-		return contracts.Secret{}, nil, errors.New("missing leaf certificate")
-	}
-	fullchain := server + "\n"
-	if chain := strings.TrimSpace(material.Version.IntermediateCertificate); chain != "" {
-		fullchain += chain + "\n"
-	}
-	key := strings.TrimSpace(material.PrivateKey)
-	leaf, err := validateCertificateMaterial([]byte(fullchain), []byte(key))
-	if err != nil {
-		return contracts.Secret{}, nil, err
-	}
-	if !leaf.NotAfter.After(now) || leaf.NotBefore.After(now) {
-		return contracts.Secret{}, nil, nil
-	}
+	certificate certificateapi.Certificate, version certificateapi.Version, leaf *x509.Certificate,
+) contracts.Secret {
 	secret := contracts.Secret{
 		Path:        certificatePrefix + strings.ToLower(certificate.Name),
-		FullPath:    "certificate-manager/" + certificate.ID,
-		VersionID:   certificate.ID + "-" + material.Version.ID.String(),
+		FullPath:    certificateSource + certificate.ID,
+		VersionID:   certificate.ID + "-" + version.ID.String(),
 		Description: certificate.Description,
 		Labels: map[string]string{
 			"type":                   "certificate",
@@ -166,7 +186,18 @@ func mapCertificate(
 	if domains := certificateDomains(leaf); len(domains) > 0 {
 		secret.Labels["certificate.domains"] = strings.Join(domains, ",")
 	}
-	return secret, []byte(fullchain + key + "\n"), nil
+	return secret
+}
+
+// Certificate Manager can return PEM text or its Base64 representation.
+func pemBytes(value string) []byte {
+	value = strings.TrimSpace(value)
+	if value != "" && !strings.HasPrefix(value, "-----BEGIN ") {
+		if data, err := base64.StdEncoding.DecodeString(value); err == nil {
+			return bytes.TrimSpace(data)
+		}
+	}
+	return []byte(value)
 }
 
 // pem.Decode searches for the next valid block and can silently skip a broken one.
@@ -179,30 +210,51 @@ func decodeFirstPEM(data []byte) (*pem.Block, []byte) {
 	return block, rest
 }
 
-func validateCertificateMaterial(fullchain, privateKey []byte) (*x509.Certificate, error) {
+func parseCertificateChain(version certificateapi.Version) (*x509.Certificate, []byte, error) {
+	fullchain := pemBytes(version.ServerCertificate)
+	if len(fullchain) == 0 {
+		return nil, nil, errors.New("missing leaf certificate")
+	}
+	fullchain = append(fullchain, '\n')
+	if chain := pemBytes(version.IntermediateCertificate); len(chain) > 0 {
+		fullchain = append(fullchain, chain...)
+		fullchain = append(fullchain, '\n')
+	}
 	var leaf *x509.Certificate
 	for remaining := bytes.TrimSpace(fullchain); len(remaining) > 0; {
 		block, rest := decodeFirstPEM(remaining)
 		if block == nil || block.Type != "CERTIFICATE" {
-			return nil, errors.New("invalid certificate PEM chain")
+			return nil, nil, errors.New("invalid certificate PEM chain")
 		}
 		parsed, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("parse X.509 certificate: %w", err)
+			return nil, nil, fmt.Errorf("parse X.509 certificate: %w", err)
 		}
 		if leaf == nil {
 			leaf = parsed
 		}
 		remaining = bytes.TrimSpace(rest)
 	}
+	return leaf, fullchain, nil
+}
+
+func certificateBundle(material certificateapi.Material, now time.Time) ([]byte, error) {
+	leaf, fullchain, err := parseCertificateChain(material.Version)
+	if err != nil {
+		return nil, err
+	}
+	if leaf.NotBefore.After(now) || !leaf.NotAfter.After(now) {
+		return nil, errors.New("selected certificate is outside its validity period")
+	}
+	privateKey := pemBytes(material.PrivateKey)
 	if key, rest := decodeFirstPEM(privateKey); key == nil || len(bytes.TrimSpace(rest)) != 0 {
 		return nil, errors.New("invalid certificate/private key pair: expected a single PEM key")
 	}
-	if _, err := tls.X509KeyPair(fullchain, privateKey); err != nil {
+	if _, err = tls.X509KeyPair(fullchain, privateKey); err != nil {
 		// Parsing errors are safe; payload/key contents are never included.
 		return nil, fmt.Errorf("validate certificate/private key pair: %w", err)
 	}
-	return leaf, nil
+	return append(append(fullchain, privateKey...), '\n'), nil
 }
 
 func certificateDomains(leaf *x509.Certificate) []string {

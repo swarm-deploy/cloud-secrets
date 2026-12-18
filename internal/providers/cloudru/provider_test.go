@@ -14,7 +14,7 @@ import (
 func TestProvider_Definition(t *testing.T) {
 	t.Parallel()
 
-	provider := &Provider{cfg: Config{ProjectID: "project-id"}}
+	provider := &Provider{secrets: &secretProvider{cfg: Config{ProjectID: "project-id"}}}
 
 	definition := provider.Definition()
 
@@ -50,11 +50,11 @@ func TestProviderResolveCertificateEndpoint(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(w).Encode(endpoints))
 			}))
 			defer server.Close()
-			p := &Provider{cfg: Config{DiscoveryURL: server.URL}}
-			p.cfg.CertificateManager.Enabled = tt.enabled
-			p.cfg.CertificateManager.Address = tt.override
-			require.NoError(t, p.resolveEndpoints(t.Context()))
-			assert.Equal(t, tt.want, p.cfg.CertificateManager.Address)
+			cfg := Config{DiscoveryURL: server.URL}
+			cfg.CertificateManager.Enabled = tt.enabled
+			cfg.CertificateManager.Address = tt.override
+			require.NoError(t, cfg.ResolveEndpoints(t.Context()))
+			assert.Equal(t, tt.want, cfg.CertificateManager.Address)
 		})
 	}
 }

@@ -20,8 +20,8 @@ type Provider interface {
 	Definition() ProviderDefinition
 	// CreateSecret creates a new secret in the configured synchronization scope.
 	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
-	// GetSecretPayload retrieves latest secret payload by provider path returned from ListSecrets.
-	GetSecretPayload(ctx context.Context, path string) ([]byte, error)
+	// GetSecretPayload retrieves the payload for a secret returned by ListSecrets.
+	GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error)
 	// ListSecrets lists secret metadata, validating grouped payloads when required by the provider.
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
 }

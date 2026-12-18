@@ -19,7 +19,7 @@ import (
 func TestProvider_resolveSecretPath(t *testing.T) {
 	t.Parallel()
 
-	provider := Provider{
+	provider := secretProvider{
 		cfg: Config{
 			RootFolder:           RootFolder("prod/apps"),
 			RootFolderOmitPrefix: true,
@@ -138,7 +138,7 @@ func TestProvider_CreateSecret(t *testing.T) {
 				)
 			}
 
-			provider := Provider{cfg: tt.config, secretService: client}
+			provider := secretProvider{cfg: tt.config, secretService: client}
 			secret, err := provider.CreateSecret(context.Background(), tt.request)
 
 			if tt.wantErr == nil {
@@ -195,14 +195,14 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 		Path:      "prod/apps/api/db/password",
 	}).Return(&v2.AccessSecretResponse{Payload: wrapperspb.Bytes([]byte("sensitive"))}, nil)
 
-	provider := Provider{
+	provider := Provider{secrets: &secretProvider{
 		cfg: Config{
 			ProjectID:            "project-id",
 			RootFolder:           RootFolder("prod/apps"),
 			RootFolderOmitPrefix: true,
 		},
 		secretService: client,
-	}
+	}}
 
 	createdSecret, err := provider.CreateSecret(context.Background(), contracts.CreateSecretRequest{
 		Path:  "api/db/password",
@@ -221,7 +221,7 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 	assert.Equal(t, "api/db/password", secrets["prod/apps/api/db/password"].Path)
 	assert.Empty(t, secrets["prod/apps/api/db/password"].WebURL)
 
-	payload, err := provider.GetSecretPayload(context.Background(), createdSecret.Path)
+	payload, err := provider.GetSecretPayload(context.Background(), secrets["prod/apps/api/db/password"])
 	require.NoError(t, err)
 	assert.Equal(t, sha256.Sum256([]byte("sensitive")), sha256.Sum256(payload))
 }
@@ -232,7 +232,7 @@ func TestProvider_scopeSecretPath(t *testing.T) {
 	t.Run("keeps full path when omit prefix disabled", func(t *testing.T) {
 		t.Parallel()
 
-		provider := Provider{
+		provider := secretProvider{
 			cfg: Config{
 				RootFolder: RootFolder("prod/apps"),
 			},
@@ -246,7 +246,7 @@ func TestProvider_scopeSecretPath(t *testing.T) {
 	t.Run("omits configured root prefix", func(t *testing.T) {
 		t.Parallel()
 
-		provider := Provider{
+		provider := secretProvider{
 			cfg: Config{
 				RootFolder:           RootFolder("prod/apps"),
 				RootFolderOmitPrefix: true,
@@ -261,7 +261,7 @@ func TestProvider_scopeSecretPath(t *testing.T) {
 	t.Run("fails for path outside root folder", func(t *testing.T) {
 		t.Parallel()
 
-		provider := Provider{
+		provider := secretProvider{
 			cfg: Config{
 				RootFolder:           RootFolder("prod/apps"),
 				RootFolderOmitPrefix: true,

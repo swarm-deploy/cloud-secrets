@@ -73,7 +73,7 @@ func (s *Synchronizer) createMissingSecret(
 	externalSecret contracts.Secret,
 	fixedSecretPath string,
 ) error {
-	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret.Path)
+	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret)
 	if err != nil {
 		return fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
 	}
@@ -158,7 +158,7 @@ func (s *Synchronizer) getUpdatedSecretPayload(
 	ctx context.Context,
 	externalSecret contracts.Secret,
 ) (engine.CreatingSecretVersion, error) {
-	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret.Path)
+	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret)
 	if err != nil {
 		return engine.CreatingSecretVersion{}, fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
 	}

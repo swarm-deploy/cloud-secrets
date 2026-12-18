@@ -15,18 +15,19 @@ func TestSynchronizer_getUpdatedSecretPayload_PreservesDescription(t *testing.T)
 
 	ctrl := gomock.NewController(t)
 	provider := contracts.NewMockProvider(ctrl)
-	provider.EXPECT().GetSecretPayload(gomock.Any(), "prod/db/password").Return([]byte("payload"), nil)
+	secret := contracts.Secret{
+		Path:        "prod/db/password",
+		VersionID:   "version-2",
+		Description: "Database password",
+	}
+	provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload"), nil)
 
 	s := &Synchronizer{
 		secretProvider:  provider,
 		folderDelimiter: secretname.FolderDelimiter('-'),
 	}
 
-	got, err := s.getUpdatedSecretPayload(context.Background(), contracts.Secret{
-		Path:        "prod/db/password",
-		VersionID:   "version-2",
-		Description: "Database password",
-	})
+	got, err := s.getUpdatedSecretPayload(context.Background(), secret)
 
 	assert.NoError(t, err)
 	assert.Equal(t, "prod-db-password-version-2", got.Path)

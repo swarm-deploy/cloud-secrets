@@ -39,13 +39,13 @@ func (d *metricsDecorator) CreateSecret(ctx context.Context, req CreateSecretReq
 	return d.provider.CreateSecret(ctx, req)
 }
 
-func (d *metricsDecorator) GetSecretPayload(ctx context.Context, key string) ([]byte, error) {
+func (d *metricsDecorator) GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error) {
 	startedAt := time.Now()
 	defer func() {
 		d.metrics.RecordRequest(operationGetSecretPayload, time.Since(startedAt))
 	}()
 
-	return d.provider.GetSecretPayload(ctx, key)
+	return d.provider.GetSecretPayload(ctx, secret)
 }
 
 func (d *metricsDecorator) ListSecrets(ctx context.Context) (map[string]Secret, error) {

@@ -28,14 +28,9 @@ func TestSynchronizer_Sync(t *testing.T) {
 			setup: func(engineClient *engine.MockClient, provider *contracts.MockProvider) {
 				engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{}, nil)
 				engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{}, nil)
-				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-					"prod/db/password": {
-						Path:      "prod/db/password",
-						FullPath:  "prod/db/password",
-						VersionID: "version-1",
-					},
-				}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), "prod/db/password").Return([]byte("payload-1"), nil)
+				secret := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "version-1"}
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-1"), nil)
 				engineClient.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
 					Path:              "prod-db-password",
 					Value:             []byte("payload-1"),
@@ -75,14 +70,9 @@ func TestSynchronizer_Sync(t *testing.T) {
 				engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
 					"prod-db-password": &existingSecret,
 				}, nil)
-				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-					"prod/db/password": {
-						Path:      "prod/db/password",
-						FullPath:  "prod/db/password",
-						VersionID: "version-2",
-					},
-				}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), "prod/db/password").Return([]byte("payload-2"), nil)
+				secret := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "version-2"}
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(
 					gomock.Any(),
 					existingSecret,
@@ -148,10 +138,9 @@ func TestSynchronizer_Sync(t *testing.T) {
 				engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
 					"users-service-db-dsn": &existingSecret,
 				}, nil)
-				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-					"users/service/db/dsn": {Path: "users/service/db/dsn", FullPath: "users/service/db/dsn", VersionID: "version-2"},
-				}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), "users/service/db/dsn").Return([]byte("payload-2"), nil)
+				secret := contracts.Secret{Path: "users/service/db/dsn", FullPath: "users/service/db/dsn", VersionID: "version-2"}
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(gomock.Any(), existingSecret, engine.CreatingSecretVersion{
 					Path: "users-service-db-dsn-version-2", ExternalID: "version-2", Value: []byte("payload-2"),
 				}).Return(engine.CreatedSecretVersion{ID: "new-version-secret-id", Name: "users-service-db-dsn-version-2"}, nil)
@@ -215,10 +204,9 @@ func TestSynchronizer_Sync(t *testing.T) {
 				engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
 					"test": &existingSecret,
 				}, nil)
-				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-					"test": {Path: "test", FullPath: "test", VersionID: "version-2"},
-				}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), "test").Return([]byte("payload-2"), nil)
+				secret := contracts.Secret{Path: "test", FullPath: "test", VersionID: "version-2"}
+				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
+				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(gomock.Any(), existingSecret, engine.CreatingSecretVersion{
 					Path: "test-version-2", ExternalID: "version-2", Value: []byte("payload-2"),
 				}).Return(engine.CreatedSecretVersion{ID: "new-version-secret-id", Name: "test-version-2"}, nil)

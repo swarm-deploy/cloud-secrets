@@ -1,7 +1,6 @@
 package cloudru
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,8 +15,15 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
+type secretProvider struct {
+	cfg           Config
+	secretService secretServiceClient
+}
+
 // CreateSecret creates a Cloud.ru Secret Manager secret in the configured scope.
-func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretRequest) (contracts.Secret, error) {
+func (p *secretProvider) CreateSecret(
+	ctx context.Context, req contracts.CreateSecretRequest,
+) (contracts.Secret, error) {
 	if req.Key != "" {
 		return contracts.Secret{}, fmt.Errorf("%w: key must be empty for Cloud.ru", contracts.ErrInvalidCreateRequest)
 	}
@@ -58,7 +64,7 @@ func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretR
 	}, nil
 }
 
-func (p *Provider) secretWebURL(path string) string {
+func (p *secretProvider) secretWebURL(path string) string {
 	managerURL := url.URL{
 		Scheme: "https",
 		Host:   "console.cloud.ru",
@@ -71,15 +77,7 @@ func (p *Provider) secretWebURL(path string) string {
 	return managerURL.String()
 }
 
-func (p *Provider) GetSecretPayload(ctx context.Context, key string) ([]byte, error) {
-	if p.cfg.CertificateManager.Enabled {
-		p.certificateMu.RLock()
-		value, ok := p.certificatePayloads[key]
-		p.certificateMu.RUnlock()
-		if ok {
-			return bytes.Clone(value), nil
-		}
-	}
+func (p *secretProvider) GetSecretPayload(ctx context.Context, key string) ([]byte, error) {
 	resp, err := p.secretService.Access(ctx, &v2.AccessSecretRequest{
 		Path:      p.resolveSecretPath(key),
 		ProjectId: p.cfg.ProjectID,
@@ -91,7 +89,7 @@ func (p *Provider) GetSecretPayload(ctx context.Context, key string) ([]byte, er
 	return resp.GetPayload().GetValue(), nil
 }
 
-func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
+func (p *secretProvider) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
 	req := &v2.SearchSecretRequest{
 		ProjectId: p.cfg.ProjectID,
 		Depth:     -1,
@@ -117,15 +115,10 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 		secretsMap[secret.Path] = mapped
 	}
 
-	if p.cfg.CertificateManager.Enabled {
-		if err = p.addCertificates(ctx, secretsMap); err != nil {
-			return nil, err
-		}
-	}
 	return secretsMap, nil
 }
 
-func (p *Provider) createSecretPath(value string) (string, string, error) {
+func (p *secretProvider) createSecretPath(value string) (string, string, error) {
 	normalized := strings.Trim(strings.TrimSpace(value), "/")
 	if normalized == "" {
 		return "", "", fmt.Errorf("%w: path is required", contracts.ErrInvalidCreateRequest)
@@ -163,7 +156,7 @@ func (p *Provider) createSecretPath(value string) (string, string, error) {
 	return normalized, normalized, nil
 }
 
-func (p *Provider) mapSecret(secret *v2.Secret) (contracts.Secret, error) {
+func (p *secretProvider) mapSecret(secret *v2.Secret) (contracts.Secret, error) {
 	versionID := p.secretLatestVersionID(secret)
 	if versionID == nil {
 		return contracts.Secret{}, fmt.Errorf("corrupted version of secret %q", secret.Path)
@@ -183,7 +176,7 @@ func (p *Provider) mapSecret(secret *v2.Secret) (contracts.Secret, error) {
 	}, nil
 }
 
-func (p *Provider) secretLatestVersionID(secret *v2.Secret) *string {
+func (p *secretProvider) secretLatestVersionID(secret *v2.Secret) *string {
 	for _, version := range secret.Versions {
 		if version.State == v2.VersionState_ENABLED {
 			id := strconv.Itoa(int(version.Id))
@@ -194,7 +187,7 @@ func (p *Provider) secretLatestVersionID(secret *v2.Secret) *string {
 	return nil
 }
 
-func (p *Provider) resolveSecretPath(path string) string {
+func (p *secretProvider) resolveSecretPath(path string) string {
 	if !p.cfg.RootFolderOmitPrefix {
 		return path
 	}
@@ -216,7 +209,7 @@ func (p *Provider) resolveSecretPath(path string) string {
 	return rootFolder + "/" + trimmedPath
 }
 
-func (p *Provider) scopeSecretPath(path string) (string, error) {
+func (p *secretProvider) scopeSecretPath(path string) (string, error) {
 	trimmedPath := strings.Trim(path, "/")
 	if !p.cfg.RootFolderOmitPrefix {
 		return trimmedPath, nil
