@@ -5,15 +5,7 @@ services:
     image: swarmdeployorg/cloud-secrets:${CS_VERSION}
     command: ["export-nginx-proxy"]
     secrets:
-      - source: certs-example.org
-        target: example.org
-        mode: 0400
-      - source: certs-example.org-wildcard
-        target: api.example.org
-        mode: 0400
-      - source: certs-example.org-wildcard
-        target: www.example.org
-        mode: 0400
+      - certs-site
     volumes:
       - certs:/etc/nginx/certs
     deploy:
@@ -24,9 +16,7 @@ services:
           - node.hostname == ${PROXY_NODE}
 
 secrets:
-  certs-example.org:
-    external: true
-  certs-example.org-wildcard:
+  certs-site:
     external: true
 
 volumes:

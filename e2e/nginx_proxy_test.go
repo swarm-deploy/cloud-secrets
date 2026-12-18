@@ -24,7 +24,7 @@ func TestExportNginxProxy(t *testing.T) {
 	defer cancel()
 	docker := dockertester.MustNewTester(t)
 	t.Cleanup(func() { require.NoError(t, docker.Close()) })
-	name := "cs-nginx-" + uuid.NewString()[:12]
+	name := "certs-nginx-" + uuid.NewString()[:12]
 	data, _ := newCertificate(t, "*.example.org")
 	id := createDockerSecret(t, ctx, docker, name, string(data.ServerCertificate)+string(data.PrivateKey))
 	require.NoError(t, docker.Volume().CreateLocal(ctx, name))
@@ -60,7 +60,7 @@ func TestExportNginxProxy(t *testing.T) {
 		Mounts: []mount.Mount{volume},
 		Secrets: []*swarm.SecretReference{
 			dockertester.SecretRef("api.example.org", name, id),
-			dockertester.SecretRef("www.example.org", name, id),
+			dockertester.SecretRef(name, name, id),
 		},
 	})
 
@@ -68,7 +68,7 @@ func TestExportNginxProxy(t *testing.T) {
 	run("-verify", &swarm.ContainerSpec{
 		Image: "alpine:3.20", Mounts: []mount.Mount{volume},
 		Command: []string{"sh", "-ec", fmt.Sprintf(`cd /etc/nginx/certs
-for host in api.example.org www.example.org; do
+for host in api.example.org example.org; do
   echo "%x  $host.crt" | sha256sum -c -
   echo "%x  $host.key" | sha256sum -c -
 done`, sha256.Sum256(data.ServerCertificate), sha256.Sum256(data.PrivateKey))},
