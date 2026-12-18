@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
 )
 
 const stepLoadExternalState = "load_external_state"
@@ -32,9 +34,9 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 			continue
 		}
 		// Older secrets have no type label. Treat them as ordinary secrets.
-		incoming := cmp.Or(secret.Labels["type"], "secret")
+		incoming := cmp.Or(secret.Labels[secretlabels.TypeLabel], string(secretlabels.TypeSecret))
 		for _, version := range existing.Versions {
-			current := cmp.Or(version.Type, "secret")
+			current := cmp.Or(version.Type, string(secretlabels.TypeSecret))
 			if current != incoming {
 				return fmt.Errorf("cannot change Docker secret %q type from %q to %q", name, current, incoming)
 			}

@@ -429,7 +429,9 @@ func (e *vaultEnv) sync(t *testing.T) *grpcapi.SyncResponse {
 }
 
 func dockerSecretLabelMatcher(labels map[string]string) bool {
-	return labels["logical_path"] == dockerSecretName
+	return labels["logical_path"] == dockerSecretName &&
+		labels["external_path"] == vaultSecretPath+"/"+vaultSecretKey &&
+		labels["type"] == "secret" && labels["cloud-secrets.secret.managed"] == "true"
 }
 
 func (e *vaultEnv) cleanupScenario(t *testing.T) {

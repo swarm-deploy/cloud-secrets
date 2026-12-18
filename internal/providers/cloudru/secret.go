@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/cloudru-tech/secret-manager-sdk/api/v2"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
+	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -206,7 +207,7 @@ func (p *secretProvider) mapSecret(secret *v2.Secret) (contracts.Secret, error) 
 		FullPath:    secret.Path,
 		VersionID:   *versionID,
 		Description: secret.GetDescription(),
-		Labels:      map[string]string{"type": "secret"},
+		Labels:      secretlabels.Metadata{Type: secretlabels.TypeSecret}.Labels(),
 	}, nil
 }
 

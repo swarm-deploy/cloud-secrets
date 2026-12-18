@@ -20,8 +20,8 @@ func TestDockerSecretLabels(t *testing.T) {
 			t.Parallel()
 			providerLabels := map[string]string{
 				"type": "certificate", "certificate.domains": "domain.com",
-				"expires_at": "2030-01-02T03:04:05Z",
-				managedLabel: "false", "logical_path": "override", "external_path": "override",
+				"expires_at":                   "2030-01-02T03:04:05Z",
+				"cloud-secrets.secret.managed": "false", "logical_path": "override", "external_path": "override",
 				"external_version_id": "override", "description": "override", "cloud-secrets.future": "override",
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func TestDockerSecretLabels(t *testing.T) {
 				assert.Equal(t, []byte("PEM bundle"), spec.Data)
 				assert.Equal(t, map[string]string{
 					"type": "certificate", "certificate.domains": "domain.com",
-					"expires_at": "2030-01-02T03:04:05Z", managedLabel: "true",
+					"expires_at": "2030-01-02T03:04:05Z", "cloud-secrets.secret.managed": "true",
 					"logical_path": "certs-Web_1", "external_path": "external-path",
 					"external_version_id": "version-2", "description": "TLS",
 				}, spec.Labels)
@@ -58,7 +58,7 @@ func TestDockerSecretLabels(t *testing.T) {
 				require.NoError(t, engine.CreateSecret(t.Context(), CreatingSecret{Path: "certs-Web_1", Description: "TLS",
 					ExternalPath: "external-path", ExternalVersionID: "version-2", Value: []byte("PEM bundle"), Labels: providerLabels}))
 			}
-			assert.Equal(t, "false", providerLabels[managedLabel], "input metadata must remain unchanged")
+			assert.Equal(t, "false", providerLabels["cloud-secrets.secret.managed"], "input metadata must remain unchanged")
 		})
 	}
 }

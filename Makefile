@@ -17,6 +17,7 @@ test/vault:
 .PHONY: test
 test:
 	go test ./...
+	go -C pkg/secretlabels test ./...
 
 .PHONY: lint
 lint:

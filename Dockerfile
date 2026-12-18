@@ -11,6 +11,7 @@ RUN apk add git
 
 COPY go.mod go.sum ./
 COPY pkg/grpc-api/go.mod ./pkg/grpc-api/go.mod
+COPY pkg/secretlabels/go.mod ./pkg/secretlabels/go.mod
 RUN go mod download
 
 COPY . .
