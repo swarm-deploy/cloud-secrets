@@ -40,6 +40,11 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 			if current != incoming {
 				return fmt.Errorf("cannot change Docker secret %q type from %q to %q", name, current, incoming)
 			}
+			// Legacy Vault secrets have no external path. Version IDs are scoped to a path.
+			if version.ExternalPath != "" && secret.FullPath != "" && version.ExternalPath != secret.FullPath {
+				return fmt.Errorf("cannot change Docker secret %q external path from %q to %q",
+					name, version.ExternalPath, secret.FullPath)
+			}
 		}
 	}
 	payload.externalSecrets = externalSecrets

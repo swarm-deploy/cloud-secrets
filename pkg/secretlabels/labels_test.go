@@ -95,3 +95,15 @@ func TestCertificateRoundTrip(t *testing.T) {
 		t.Fatal("only the managed logical secret should match")
 	}
 }
+
+func TestExpirationPrecision(t *testing.T) {
+	t.Parallel()
+	const raw = "2030-01-02T03:04:05.987654321Z"
+	meta, err := Parse(map[string]string{ExpiresAtLabel: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := meta.Labels()[ExpiresAtLabel]; got != raw {
+		t.Fatalf("expires_at = %q, want %q", got, raw)
+	}
+}

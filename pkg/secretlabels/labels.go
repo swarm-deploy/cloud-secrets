@@ -113,7 +113,7 @@ func (m Metadata) Labels() map[string]string {
 		labels[TypeLabel] = string(m.Type)
 	}
 	if m.ExpiresAt != nil {
-		labels[ExpiresAtLabel] = m.ExpiresAt.UTC().Format(time.RFC3339)
+		labels[ExpiresAtLabel] = m.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
 	if m.Type == TypeCertificate && m.Certificate != nil && len(m.Certificate.Domains) > 0 {
 		labels[CertificateDomainsLabel] = strings.Join(m.Certificate.Domains, ",")
