@@ -95,10 +95,14 @@ func TestCloudRUCertificates(t *testing.T) {
 	cert, err := provider.CreateCertificate(ctx, name, data)
 	require.NoError(t, err)
 	require.NotEmpty(t, cert.ID)
+	activeID := cert.ID
 	t.Cleanup(func() {
+		if activeID == "" {
+			return
+		}
 		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		require.NoError(t, provider.DeleteCertificate(cleanup, cert.ID), "delete test certificate %s", cert.ID)
+		require.NoError(t, provider.DeleteCertificate(cleanup, activeID), "delete test certificate %s", activeID)
 		t.Logf("Deleted test certificate %s", name)
 	})
 	t.Logf("Imported test certificate %s", name)
@@ -117,6 +121,27 @@ func TestCloudRUCertificates(t *testing.T) {
 		require.NoError(t, createErr)
 		require.NotEmpty(t, version.ID.String())
 		next := source.waitVersion(t, ctx, cert.ID+"-"+version.ID.String())
+		require.NotEqual(t, first.VersionID, next.VersionID)
+		source.expected = nextLeaf
+		source.checkRotation(t, ctx, swarm, next)
+	})
+
+	t.Run("recreate with the same name", func(t *testing.T) {
+		nextData, nextLeaf := newCertificate(t, domain)
+		// Keep the existing Swarm secret until the replacement is visible in Cloud.ru.
+		require.NoError(t, provider.DeleteCertificate(ctx, cert.ID))
+		activeID = ""
+		replacement, err := provider.CreateCertificate(ctx, name, nextData)
+		require.NoError(t, err)
+		activeID = replacement.ID
+		require.NotEmpty(t, replacement.ID)
+		require.NotEqual(t, cert.ID, replacement.ID)
+
+		source.fullPath = "certificate-manager/" + replacement.ID
+		if swarm != nil {
+			source.registerSecretCleanup(t)
+		}
+		next := source.waitVersion(t, ctx, "")
 		require.NotEqual(t, first.VersionID, next.VersionID)
 		source.expected = nextLeaf
 		source.checkRotation(t, ctx, swarm, next)
@@ -213,6 +238,7 @@ func (s *cloudRUSource) checkInitialSync(t *testing.T, ctx context.Context, firs
 
 func (s *cloudRUSource) checkRotation(t *testing.T, ctx context.Context, swarm *sync.Synchronizer, next contracts.Secret) {
 	t.Helper()
+	reads := s.reads
 	if swarm == nil {
 		_, err := s.GetSecretPayload(ctx, next)
 		require.NoError(t, err)
@@ -225,13 +251,14 @@ func (s *cloudRUSource) checkRotation(t *testing.T, ctx context.Context, swarm *
 		require.Equal(t, 1, result.RemovedSecretVersions)
 		s.checkRestoredSecret(t, ctx, next)
 	}
-	require.Equal(t, 2, s.reads)
+	require.Equal(t, reads+1, s.reads)
 }
 
 func (s *cloudRUSource) checkRestoredSecret(t *testing.T, ctx context.Context, next contracts.Secret) {
 	t.Helper()
 	secret, err := dockertester.NewSecretTester(s.docker).GetSecret(ctx, s.name)
 	require.NoError(t, err)
+	require.Equal(t, next.FullPath, secret.Spec.Labels["external_path"])
 	require.Equal(t, next.VersionID, secret.Spec.Labels["external_version_id"])
 	require.Subset(t, secret.Spec.Labels, next.Labels)
 
@@ -264,17 +291,22 @@ func cloudRUSwarm(t *testing.T, ctx context.Context, source *cloudRUSource) *syn
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	source.docker = client
-	secrets := dockertester.NewSecretTester(client)
-	secrets.RequireNotExists(ctx, t, source.name)
+	dockertester.NewSecretTester(client).RequireNotExists(ctx, t, source.name)
+	source.registerSecretCleanup(t)
+	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "cloudru_e2e"})
+	return sync.NewSynchronizer(engine.NewDockerClient(client, group.Docker), source, group.Secrets, false, secretname.FolderDelimiterDash)
+}
+
+func (s *cloudRUSource) registerSecretCleanup(t *testing.T) {
+	t.Helper()
+	fullPath := s.fullPath
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		require.NoError(t, secrets.DeleteByLabels(cleanup, map[string]string{
-			"external_path": source.fullPath, "logical_path": source.name, "cloud-secrets.secret.managed": "true",
+		require.NoError(t, dockertester.NewSecretTester(s.docker).DeleteByLabels(cleanup, map[string]string{
+			"external_path": fullPath, "logical_path": s.name, "cloud-secrets.secret.managed": "true",
 		}))
 	})
-	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "cloudru_e2e"})
-	return sync.NewSynchronizer(engine.NewDockerClient(client, group.Docker), source, group.Secrets, false, secretname.FolderDelimiterDash)
 }
 
 func newCertificate(t *testing.T, domain string) (certificateapi.PEM, []byte) {
