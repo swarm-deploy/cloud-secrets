@@ -28,7 +28,7 @@ func TestClient_Reads(t *testing.T) {
 	}
 	wantVersion := Version{
 		ID: "2", CertificateID: "cert-id", Enabled: true, Status: "VERSION_STATUS_READY",
-		ExpiresAt: "2030-01-01T00:00:00Z", ServerCertificate: "PEM leaf", IntermediateCertificate: "PEM chain",
+		ServerCertificate: "PEM leaf", IntermediateCertificate: "PEM chain",
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

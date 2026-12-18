@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/caarlos0/env/v11"
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/swarm"
 	dock "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 	"github.com/swarm-deploy/cloud-secrets/internal/engine"
@@ -106,6 +108,7 @@ func TestCloudRUCertificates(t *testing.T) {
 	}
 	first := source.waitVersion(t, ctx, "")
 	require.Equal(t, domain, first.Labels["certificate.domains"])
+	require.NotEmpty(t, first.Labels["expires_at"])
 	swarm := source.checkInitialSync(t, ctx, first)
 
 	t.Run("rotate", func(t *testing.T) {
@@ -126,6 +129,8 @@ type cloudRUSource struct {
 	name, fullPath, kind string
 	expected             []byte
 	reads                int
+	docker               dock.APIClient
+	digest               [sha256.Size]byte
 }
 
 func (s *cloudRUSource) ListSecrets(ctx context.Context) (map[string]contracts.Secret, error) {
@@ -183,6 +188,7 @@ func (s *cloudRUSource) GetSecretPayload(ctx context.Context, secret contracts.S
 	if !bytes.Equal(s.expected, got) {
 		return nil, fmt.Errorf("unexpected %s payload for version %s", s.kind, secret.VersionID)
 	}
+	s.digest = sha256.Sum256(payload)
 	return payload, nil
 }
 
@@ -214,8 +220,42 @@ func (s *cloudRUSource) checkRotation(t *testing.T, ctx context.Context, swarm *
 		result, err := swarm.Sync(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 1, result.Updated)
+		result, err = swarm.Sync(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, result.RemovedSecretVersions)
+		s.checkRestoredSecret(t, ctx, next)
 	}
 	require.Equal(t, 2, s.reads)
+}
+
+func (s *cloudRUSource) checkRestoredSecret(t *testing.T, ctx context.Context, next contracts.Secret) {
+	t.Helper()
+	secret, err := dockertester.NewSecretTester(s.docker).GetSecret(ctx, s.name)
+	require.NoError(t, err)
+	require.Equal(t, next.VersionID, secret.Spec.Labels["external_version_id"])
+	require.Subset(t, secret.Spec.Labels, next.Labels)
+
+	// Verify the mounted bytes inside Swarm without printing the secret to service logs.
+	services := dockertester.NewServiceTester(s.docker)
+	id, err := services.Deploy(ctx, swarm.ServiceSpec{
+		Annotations: swarm.Annotations{Name: s.name + "-check"},
+		Mode:        oneReplica(),
+		TaskTemplate: swarm.TaskSpec{
+			ContainerSpec: &swarm.ContainerSpec{
+				Image:   "alpine:3.20",
+				Command: []string{"sh", "-ec", fmt.Sprintf("echo '%x  /run/secrets/value' | sha256sum -c -", s.digest)},
+				Secrets: []*swarm.SecretReference{dockertester.SecretRef("value", s.name, secret.ID)},
+			},
+			RestartPolicy: &swarm.RestartPolicy{Condition: swarm.RestartPolicyConditionNone},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		require.NoError(t, services.DeleteAndWait(cleanup, id))
+	})
+	require.NoError(t, services.WaitHealthy(ctx, id))
 }
 
 func cloudRUSwarm(t *testing.T, ctx context.Context, source *cloudRUSource) *sync.Synchronizer {
@@ -223,6 +263,7 @@ func cloudRUSwarm(t *testing.T, ctx context.Context, source *cloudRUSource) *syn
 	client, err := dock.New(dock.FromEnv, dock.WithAPIVersionFromEnv())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	source.docker = client
 	secrets := dockertester.NewSecretTester(client)
 	secrets.RequireNotExists(ctx, t, source.name)
 	t.Cleanup(func() {

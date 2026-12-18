@@ -19,12 +19,26 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 	// Swarm compares secret names case-insensitively. Preserve the original paths for diagnostics.
 	paths := make(map[string]string, len(externalSecrets))
 	for _, secret := range externalSecrets {
-		path := strings.ToLower(s.prepareSecretPath(secret.Path))
+		name := s.prepareSecretPath(secret.Path)
+		path := strings.ToLower(name)
 		source := cmp.Or(secret.FullPath, secret.Path)
 		if previous, exists := paths[path]; exists {
 			return fmt.Errorf("external secrets %q and %q map to the same Docker secret %q", previous, source, path)
 		}
 		paths[path] = source
+
+		existing := payload.swarmSecretsMap[name]
+		if existing == nil {
+			continue
+		}
+		// Older secrets have no type label. Treat them as ordinary secrets.
+		incoming := cmp.Or(secret.Labels["type"], "secret")
+		for _, version := range existing.Versions {
+			current := cmp.Or(version.Type, "secret")
+			if current != incoming {
+				return fmt.Errorf("cannot change Docker secret %q type from %q to %q", name, current, incoming)
+			}
+		}
 	}
 	payload.externalSecrets = externalSecrets
 

@@ -133,7 +133,8 @@ func (p *Provider) GetSecretPayload(ctx context.Context, secret contracts.Secret
 
 func (p *Provider) Definition() contracts.ProviderDefinition {
 	return contracts.ProviderDefinition{
-		Name: "Cloud.ru",
+		// swarm-deploy uses this name to identify the secret creation backend.
+		Name: "Cloud.ru Secret Manager",
 		Links: contracts.Links{
 			Doc:     "https://cloud.ru/docs/scsm/ug/index",
 			Manager: "https://console.cloud.ru/spa/secret-manager/list?projectId=" + url.QueryEscape(p.secrets.cfg.ProjectID),

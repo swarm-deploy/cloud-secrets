@@ -37,12 +37,12 @@ func TestCertificateRotation(t *testing.T) {
 			provider := contracts.NewMockProvider(ctrl)
 			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "certificate_test"})
 			s := NewSynchronizer(docker, provider, group.Secrets, false, secretname.FolderDelimiterDash)
-			labels := map[string]string{"type": "certificate", "certificate.domains": "domain.com"}
+			labels := map[string]string{"type": "certificate", "certificate.domains": "domain.com", "expires_at": "2030-01-01T00:00:00Z"}
 			bundle := []byte("PEM bundle")
 			external := map[string]contracts.Secret{path: {Path: path, FullPath: externalPath, VersionID: versionID, Labels: labels}}
 			parent := engine.ExistingSecret{ID: "old", Path: path, ExternalPath: externalPath, Managed: true,
-				Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "cert-id-1"}}}
-			staged := engine.ExistingSecretVersion{ID: "temporary", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
+				Versions: []engine.ExistingSecretVersion{{ID: "old", Type: "certificate", ExternalID: "cert-id-1"}}}
+			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
 			if tt.resume {
 				staged.Name = "084b93db-c007-4801-901b-8227d44f357c"
 				parent.Versions = append(parent.Versions, staged)
@@ -81,7 +81,7 @@ func TestCertificateRotation(t *testing.T) {
 
 			// The following sync moves the service back to the restored logical name.
 			restored := engine.ExistingSecret{ID: "restored", Path: path, ExternalPath: externalPath, Managed: true,
-				Versions: []engine.ExistingSecretVersion{{ID: "restored", ExternalID: versionID}, staged}}
+				Versions: []engine.ExistingSecretVersion{{ID: "restored", Type: "certificate", ExternalID: versionID}, staged}}
 			docker.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{service(staged.Name, staged.ID)}, nil)
 			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &restored}, nil)
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
@@ -147,6 +147,46 @@ func TestCertificateNormalizedNameCollision(t *testing.T) {
 				require.NoError(t, err)
 				assert.Len(t, payload.externalSecrets, 2)
 			}
+		})
+	}
+}
+
+func TestSecretTypeChange(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, existing, incoming string
+		wantErr                  bool
+	}{
+		{"legacy secret stays a secret", "", "secret", false},
+		{"legacy secret to certificate", "", "certificate", true},
+		{"secret to certificate", "secret", "certificate", true},
+		{"certificate to secret", "certificate", "secret", true},
+		{"certificate to untyped secret", "certificate", "", true},
+		{"certificate rotation", "certificate", "certificate", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			provider := contracts.NewMockProvider(gomock.NewController(t))
+			path := "certs/web"
+			if tt.incoming == "certificate" {
+				path = "certs-web"
+			}
+			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
+				path: {Path: path, Labels: map[string]string{"type": tt.incoming}},
+			}, nil)
+			s := &Synchronizer{secretProvider: provider, folderDelimiter: secretname.FolderDelimiterDash}
+			payload := &syncPayload{swarmSecretsMap: map[string]*engine.ExistingSecret{
+				"certs-web": {ID: "old", Managed: true, Versions: []engine.ExistingSecretVersion{{ID: "old", Type: tt.existing}}},
+			}}
+			err := s.loadExternalState(t.Context(), payload)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "certs-web")
+				assert.ErrorContains(t, err, "type")
+				assert.Nil(t, payload.externalSecrets)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, payload.externalSecrets, 1)
 		})
 	}
 }

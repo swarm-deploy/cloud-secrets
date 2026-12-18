@@ -46,12 +46,7 @@ func (s *Synchronizer) processExternalSecret(
 	if slices.ContainsFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
 		return v.ID == swarmSecret.ID && v.ExternalID == externalSecret.VersionID
 	}) {
-		s.enqueueSameVersionServices(
-			payload.pendingServiceUpdates,
-			&payload.pendingServiceUpdateOrder,
-			payload.services,
-			swarmSecret,
-		)
+		payload.enqueueServiceUpdates(swarmSecret, engine.CreatedSecretVersion{ID: swarmSecret.ID, Name: swarmSecret.Path})
 
 		if swarmSecret.Managed && len(swarmSecret.Versions) > 1 {
 			payload.pendingVersionRemovals = append(payload.pendingVersionRemovals, SecretVersionRemoval{
@@ -132,13 +127,7 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 		RemoveParent: true,
 	})
 
-	s.enqueueUpdatedServices(
-		payload.pendingServiceUpdates,
-		&payload.pendingServiceUpdateOrder,
-		payload.services,
-		swarmSecret,
-		target,
-	)
+	payload.enqueueServiceUpdates(swarmSecret, target)
 	payload.pendingSecretRestores = append(payload.pendingSecretRestores, UpdatedSecret{
 		Labels:       externalSecret.Labels,
 		Path:         swarmSecret.Path,
@@ -172,71 +161,26 @@ func (s *Synchronizer) getUpdatedSecretPayload(
 	}, nil
 }
 
-func (s *Synchronizer) enqueueSameVersionServices(
-	pendingServiceUpdates map[string]*ServiceTask,
-	pendingServiceUpdateOrder *[]*ServiceTask,
-	services []swarm.Service,
-	swarmSecret *engine.ExistingSecret,
-) {
-	for _, service := range services {
+func (p *syncPayload) enqueueServiceUpdates(secret *engine.ExistingSecret, target engine.CreatedSecretVersion) {
+	for _, service := range p.services {
+		task := p.pendingServiceUpdates[service.ID]
 		for _, ref := range service.Spec.TaskTemplate.ContainerSpec.Secrets {
-			if !secretReferenceUsesManagedSecret(ref, swarmSecret) || ref.SecretID == swarmSecret.ID {
-				continue
-			}
-
-			task, ok := pendingServiceUpdates[service.ID]
-			if !ok {
-				task = &ServiceTask{
-					Service: service,
-					Secrets: make(map[string]updatingServiceSecret),
-				}
-
-				pendingServiceUpdates[service.ID] = task
-				*pendingServiceUpdateOrder = append(*pendingServiceUpdateOrder, task)
-			}
-
-			task.Secrets[ref.SecretID] = updatingServiceSecret{
-				Name: swarmSecret.Path,
-				ID:   swarmSecret.ID,
-			}
-		}
-	}
-}
-
-func (s *Synchronizer) enqueueUpdatedServices(
-	pendingServiceUpdates map[string]*ServiceTask,
-	pendingServiceUpdateOrder *[]*ServiceTask,
-	services []swarm.Service,
-	swarmSecret *engine.ExistingSecret,
-	secret engine.CreatedSecretVersion,
-) {
-	for _, service := range services {
-		task := pendingServiceUpdates[service.ID]
-		for _, ref := range service.Spec.TaskTemplate.ContainerSpec.Secrets {
-			if ref.SecretID == secret.ID || !secretReferenceUsesManagedSecret(ref, swarmSecret) {
+			if ref.SecretID == target.ID || !secretReferenceUsesManagedSecret(ref, secret) {
 				continue
 			}
 
 			if task == nil {
-				task = &ServiceTask{
-					Service: service,
-					Secrets: make(map[string]updatingServiceSecret),
-				}
-
-				pendingServiceUpdates[service.ID] = task
-				*pendingServiceUpdateOrder = append(*pendingServiceUpdateOrder, task)
+				task = &ServiceTask{Service: service, Secrets: make(map[string]engine.CreatedSecretVersion)}
+				p.pendingServiceUpdates[service.ID] = task
+				p.pendingServiceUpdateOrder = append(p.pendingServiceUpdateOrder, task)
 			}
-
-			task.Secrets[ref.SecretID] = updatingServiceSecret{
-				Name: secret.Name,
-				ID:   secret.ID,
-			}
+			task.Secrets[ref.SecretID] = target
 		}
 	}
 }
 
 func secretReferenceUsesManagedSecret(ref *swarm.SecretReference, secret *engine.ExistingSecret) bool {
-	if secretReferenceUsesManagedSecretPath(ref, secret.Path) {
+	if ref.SecretName == secret.Path {
 		return true
 	}
 
@@ -247,10 +191,6 @@ func secretReferenceUsesManagedSecret(ref *swarm.SecretReference, secret *engine
 	}
 
 	return false
-}
-
-func secretReferenceUsesManagedSecretPath(ref *swarm.SecretReference, path string) bool {
-	return ref.SecretName == path
 }
 
 func (s *Synchronizer) prepareSecretPath(path string) string {

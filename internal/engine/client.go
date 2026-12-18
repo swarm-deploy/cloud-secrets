@@ -76,6 +76,8 @@ type ExistingSecret struct {
 }
 
 type ExistingSecretVersion struct {
+	// Type identifies the payload kind recorded on this Docker secret.
+	Type string
 	// ID identifies the Docker secret.
 	ID string
 	// Name is the actual Docker name, including any generated version suffix.

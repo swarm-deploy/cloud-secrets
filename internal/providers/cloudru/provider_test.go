@@ -20,7 +20,7 @@ func TestProvider_Definition(t *testing.T) {
 
 	definition := provider.Definition()
 
-	assert.Equal(t, "Cloud.ru", definition.Name)
+	assert.Equal(t, "Cloud.ru Secret Manager", definition.Name)
 	assert.Equal(t, "https://cloud.ru/docs/scsm/ug/index", definition.Links.Doc)
 	assert.Equal(
 		t,

@@ -25,7 +25,7 @@ type syncPayload struct {
 
 type ServiceTask struct {
 	Service swarm.Service
-	Secrets map[string]updatingServiceSecret
+	Secrets map[string]engine.CreatedSecretVersion
 }
 
 type UpdatedSecret struct {
@@ -46,11 +46,6 @@ type UpdatedSecret struct {
 type SecretVersionRemoval struct {
 	Secret       *engine.ExistingSecret
 	RemoveParent bool
-}
-
-type updatingServiceSecret struct {
-	Name string
-	ID   string
 }
 
 func (p *syncPayload) hasPendingChanges() bool {

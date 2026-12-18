@@ -192,6 +192,7 @@ func existingVersion(secret swarm.Secret) ExistingSecretVersion {
 	return ExistingSecretVersion{
 		ID:           secret.ID,
 		Name:         secret.Spec.Name,
+		Type:         secret.Spec.Labels["type"],
 		Managed:      secret.Spec.Labels[managedLabel] == "true",
 		ExternalPath: secret.Spec.Labels["external_path"],
 		ExternalID:   secret.Spec.Labels["external_version_id"],
@@ -221,16 +222,12 @@ func (v *ExistingSecret) LatestVersion() ExistingSecretVersion {
 	return v.latestVersion
 }
 
-// secretLabels copies provider metadata before applying authoritative internal labels.
+// The caller owns internal. Provider metadata cannot override reconciliation labels.
 func secretLabels(provider, internal map[string]string) map[string]string {
-	labels := make(map[string]string, len(provider)+len(internal))
 	for key, value := range provider {
-		if !strings.HasPrefix(key, "cloud-secrets.") {
-			labels[key] = value
+		if _, reserved := internal[key]; !reserved && !strings.HasPrefix(key, "cloud-secrets.") {
+			internal[key] = value
 		}
 	}
-	for key, value := range internal {
-		labels[key] = value
-	}
-	return labels
+	return internal
 }

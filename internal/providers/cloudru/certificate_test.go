@@ -51,7 +51,6 @@ func certificateFixtureAt(t *testing.T, domains []string, cn string, start time.
 	return certificateapi.Material{
 		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
 		Version: certificateapi.Version{ID: "7", CertificateID: "cert-id", Enabled: true, Status: "VERSION_STATUS_READY",
-			ExpiresAt:               ca.NotAfter.UTC().Format(time.RFC3339),
 			ServerCertificate:       string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})),
 			IntermediateCertificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))},
 	}
@@ -93,15 +92,13 @@ func TestMapCertificate(t *testing.T) {
 			if tt.withoutChain {
 				material.Version.IntermediateCertificate = ""
 			}
-			expires := material.Version.ExpiresAt
-			material.Version.ExpiresAt = "2099-01-01T00:00:00Z"
 			cert := certificateapi.Certificate{ID: "cert-id", Name: "Web_1", Description: "TLS"}
 			leaf, _, err := parseCertificateChain(material.Version)
 			require.NoError(t, err)
 			secret := mapCertificate(cert, material.Version, leaf)
 			value, err := certificateBundle(material, time.Now())
 			require.NoError(t, err)
-			labels := map[string]string{"type": "certificate", "certificate.expires_at": expires}
+			labels := map[string]string{"type": "certificate", "expires_at": leaf.NotAfter.UTC().Format(time.RFC3339)}
 			if tt.label != "" {
 				labels["certificate.domains"] = tt.label
 			}
@@ -164,19 +161,17 @@ func TestActiveCertificateVersions(t *testing.T) {
 		wantErr  bool
 	}{
 		{"latest usable", []certificateapi.Version{
-			{ID: "5", Enabled: true, Status: "VERSION_STATUS_READY", ExpiresAt: "2030-01-01T00:00:00Z"},
-			{ID: "7", Enabled: true, Status: "VERSION_STATUS_WARNING", ExpiresAt: "2030-01-01T00:00:00Z"},
+			{ID: "5", Enabled: true, Status: "VERSION_STATUS_READY"},
+			{ID: "7", Enabled: true, Status: "VERSION_STATUS_WARNING"},
 			{ID: "8", Enabled: false, Status: "VERSION_STATUS_READY"},
 			{ID: "9", Enabled: true, Status: "VERSION_STATUS_PROCESSING"},
-			{ID: "10", Enabled: true, Status: "VERSION_STATUS_READY", ExpiresAt: "2020-01-01T00:00:00Z"},
 		}, []uint64{7, 5}, false},
 		{"none", nil, nil, false},
-		{"invalid ID", []certificateapi.Version{{ID: "0", Enabled: true, Status: "VERSION_STATUS_READY", ExpiresAt: "2030-01-01T00:00:00Z"}}, nil, true},
-		{"invalid expiry", []certificateapi.Version{{ID: "1", Enabled: true, Status: "VERSION_STATUS_READY", ExpiresAt: "bad"}}, nil, true},
+		{"invalid ID", []certificateapi.Version{{ID: "0", Enabled: true, Status: "VERSION_STATUS_READY"}}, nil, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := activeCertificateVersions(tt.versions, time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC))
+			got, err := activeCertificateVersions(tt.versions)
 			var ids []uint64
 			for _, candidate := range got {
 				ids = append(ids, candidate.id)
@@ -316,9 +311,7 @@ func TestLoadCertificateFromList(t *testing.T) {
 			future.Version.ID = "10"
 			expired := certificateFixtureAt(t, []string{"expired.test"}, "", time.Now().Add(-72*time.Hour))
 			expired.Version.ID = "9"
-			expired.Version.ExpiresAt = ""
 			version := current.Version
-			version.ExpiresAt = ""
 			if tt.omitPEM {
 				version.ServerCertificate = ""
 			}
@@ -339,7 +332,7 @@ func TestLoadCertificateFromList(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "cert-id-7", got.VersionID)
 			assert.Equal(t, "current.test", got.Labels["certificate.domains"])
-			assert.Equal(t, current.Version.ExpiresAt, got.Labels["certificate.expires_at"])
+			assert.NotEmpty(t, got.Labels["expires_at"])
 		})
 	}
 }

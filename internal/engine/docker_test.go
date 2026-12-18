@@ -20,8 +20,8 @@ func TestDockerSecretLabels(t *testing.T) {
 			t.Parallel()
 			providerLabels := map[string]string{
 				"type": "certificate", "certificate.domains": "domain.com",
-				"certificate.expires_at": "2030-01-02T03:04:05Z",
-				managedLabel:             "false", "logical_path": "override", "external_path": "override",
+				"expires_at": "2030-01-02T03:04:05Z",
+				managedLabel: "false", "logical_path": "override", "external_path": "override",
 				"external_version_id": "override", "description": "override", "cloud-secrets.future": "override",
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func TestDockerSecretLabels(t *testing.T) {
 				assert.Equal(t, []byte("PEM bundle"), spec.Data)
 				assert.Equal(t, map[string]string{
 					"type": "certificate", "certificate.domains": "domain.com",
-					"certificate.expires_at": "2030-01-02T03:04:05Z", managedLabel: "true",
+					"expires_at": "2030-01-02T03:04:05Z", managedLabel: "true",
 					"logical_path": "certs-Web_1", "external_path": "external-path",
 					"external_version_id": "version-2", "description": "TLS",
 				}, spec.Labels)
@@ -68,10 +68,10 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := w.Write([]byte(`[
             {"ID":"temporary","UpdatedAt":"2026-01-02T00:00:00Z","Spec":{"Name":"generated-name",
-                "Labels":{"logical_path":"certs-web","external_path":"certificate-manager/id",
+                "Labels":{"type":"certificate","logical_path":"certs-web","external_path":"certificate-manager/id",
                 "external_version_id":"id-2","cloud-secrets.secret.managed":"true"}}},
             {"ID":"parent","UpdatedAt":"2026-01-01T00:00:00Z","Spec":{"Name":"certs-web",
-                "Labels":{"logical_path":"certs-web","external_path":"certificate-manager/id",
+                "Labels":{"type":"certificate","logical_path":"certs-web","external_path":"certificate-manager/id",
                 "external_version_id":"id-1","cloud-secrets.secret.managed":"true"}}}
         ]`))
 		assert.NoError(t, err)
@@ -88,6 +88,7 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
 	assert.Equal(t, "parent", secret.ID)
 	latest := secret.LatestVersion()
 	assert.Equal(t, "temporary", latest.ID)
+	assert.Equal(t, "certificate", latest.Type)
 	assert.Equal(t, "generated-name", latest.Name)
 	assert.True(t, latest.Managed)
 	assert.Equal(t, "certificate-manager/id", latest.ExternalPath)

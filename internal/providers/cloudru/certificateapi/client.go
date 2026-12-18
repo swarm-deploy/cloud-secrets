@@ -36,8 +36,6 @@ type Version struct {
 	Enabled bool `json:"enabled"`
 	// Status indicates readiness of the certificate payload.
 	Status string `json:"status"`
-	// ExpiresAt is the API's expiration timestamp used to select usable versions.
-	ExpiresAt string `json:"expires_at"`
 	// ServerCertificate is the leaf certificate in PEM form.
 	ServerCertificate string `json:"server_certificate"`
 	// IntermediateCertificate is the intermediate certificate chain in PEM form.

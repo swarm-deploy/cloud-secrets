@@ -80,7 +80,7 @@ func (p *certificateProvider) loadCertificate(
 		return contracts.Secret{}, err
 	}
 	now := time.Now()
-	candidates, err := activeCertificateVersions(versions, now)
+	candidates, err := activeCertificateVersions(versions)
 	if err != nil {
 		return contracts.Secret{}, err
 	}
@@ -140,21 +140,11 @@ type certificateCandidate struct {
 	version certificateapi.Version
 }
 
-func activeCertificateVersions(versions []certificateapi.Version, now time.Time) ([]certificateCandidate, error) {
+func activeCertificateVersions(versions []certificateapi.Version) ([]certificateCandidate, error) {
 	var candidates []certificateCandidate
 	for _, version := range versions {
 		if !usableCertificateVersion(version) {
 			continue
-		}
-		// ListVersions can omit expiresAt. The leaf's NotAfter is always checked before selection.
-		if version.ExpiresAt != "" {
-			expiresAt, err := time.Parse(time.RFC3339, version.ExpiresAt)
-			if err != nil {
-				return nil, fmt.Errorf("parse certificate version expiration: %w", err)
-			}
-			if !expiresAt.After(now) {
-				continue
-			}
 		}
 		id, err := strconv.ParseUint(version.ID.String(), 10, 64)
 		if err != nil || id == 0 {
@@ -175,8 +165,8 @@ func mapCertificate(
 		VersionID:   certificate.ID + "-" + version.ID.String(),
 		Description: certificate.Description,
 		Labels: map[string]string{
-			"type":                   "certificate",
-			"certificate.expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
+			"type":       "certificate",
+			"expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
 		},
 	}
 	if domains := certificateDomains(leaf); len(domains) > 0 {
