@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/logo.svg" alt="cloud-secrets" width="220" />
+</p>
+
 # cloud-secrets
 
 **cloud-secrets** is a background service that synchronizes secrets from external secret managers with Docker Swarm.
