@@ -114,6 +114,43 @@ ssl_certificate     /run/secrets/certs-production-web;
 ssl_certificate_key /run/secrets/certs-production-web;
 ```
 
+### Экспорт в nginx-proxy
+
+[Пример Swarm job](../examples/nginx-proxy/docker-compose.yaml) запускает команду
+`export-nginx-proxy` из того же образа cloud-secrets. Job читает все файлы
+в `/run/secrets`. Подключите к ней только сертификаты. Docker socket и доступ
+к Cloud.ru ей не нужны.
+
+Задайте в `target` имя, которое nginx-proxy ищет в каталоге сертификатов.
+Например, для `target: api.example.org` job запишет цепочку в `api.example.org.crt`,
+а приватный ключ в `api.example.org.key`. Для нескольких имён укажите один
+wildcard-секрет несколько раз с разными `target`.
+
+1. В примере замените имена секретов и домены. Задайте `CS_VERSION` и `PROXY_NODE`
+   (имя ноды с nginx-proxy). Локальный volume доступен только на этой ноде.
+2. Запустите стек с job и дождитесь её успешного завершения.
+3. Подключите volume к nginx-proxy только для чтения. Для отдельного стека
+   используйте следующий фрагмент.
+
+```yaml
+services:
+  nginx-proxy:
+    volumes:
+      - certs:/etc/nginx/certs:ro
+
+volumes:
+  certs:
+    external: true
+    name: nginx-proxy-certs
+```
+
+При ротации cloud-secrets обновляет ссылки на секреты в job, и Swarm запускает
+её снова. До замены файлов job проверяет все пары. Каждый файл заменяется
+отдельно. Перезагрузите nginx после успешного завершения job.
+
+Файлы с правами `0600` остаются в volume после завершения job. Если вы убрали
+секрет или изменили `target`, удалите ненужные файлы самостоятельно.
+
 ### Ротация и переименование
 
 Cloud-secrets выбирает последнюю включённую версию с действующим
