@@ -35,7 +35,6 @@ type Config struct {
 		// Enabled opts into synchronizing all usable project certificates.
 		Enabled bool `env:"ENABLED"`
 		// Address optionally overrides the discovered/public HTTP endpoint.
-		// Address optionally overrides the discovered gRPC endpoint.
 		Address string `env:"ADDRESS"`
 	} `envPrefix:"CERTIFICATE_MANAGER_"`
 

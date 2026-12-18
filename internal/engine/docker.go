@@ -152,23 +152,14 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
+		version := existingVersion(secret)
 		secretsMap[path] = &ExistingSecret{
-			ID:           secret.ID,
-			Path:         path,
-			ExternalPath: c.getLabel(secret.Spec.Labels, "external_path"),
-			Managed:      secret.Spec.Labels[managedLabel] == "true",
-			Versions: []ExistingSecretVersion{
-				{
-					ID:         secret.ID,
-					ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-					updatedAt:  secret.UpdatedAt,
-				},
-			},
-			latestVersion: ExistingSecretVersion{
-				ID:         secret.ID,
-				ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-				updatedAt:  secret.UpdatedAt,
-			},
+			ID:            secret.ID,
+			Path:          path,
+			ExternalPath:  version.ExternalPath,
+			Managed:       version.Managed,
+			Versions:      []ExistingSecretVersion{version},
+			latestVersion: version,
 		}
 	}
 
@@ -185,14 +176,9 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
-		version := ExistingSecretVersion{
-			ID:         secret.ID,
-			ExternalID: c.getLabel(secret.Spec.Labels, "external_version_id"),
-			updatedAt:  secret.UpdatedAt,
-		}
-
+		version := existingVersion(secret)
 		parent.Versions = append(parent.Versions, version)
-		parent.Managed = parent.Managed || secret.Spec.Labels[managedLabel] == "true"
+		parent.Managed = parent.Managed || version.Managed
 
 		if secret.UpdatedAt.After(parent.latestVersion.updatedAt) {
 			parent.latestVersion = version
@@ -200,6 +186,17 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 	}
 
 	return secretsMap, nil
+}
+
+func existingVersion(secret swarm.Secret) ExistingSecretVersion {
+	return ExistingSecretVersion{
+		ID:           secret.ID,
+		Name:         secret.Spec.Name,
+		Managed:      secret.Spec.Labels[managedLabel] == "true",
+		ExternalPath: secret.Spec.Labels["external_path"],
+		ExternalID:   secret.Spec.Labels["external_version_id"],
+		updatedAt:    secret.UpdatedAt,
+	}
 }
 
 func (c *DockerClient) getLabel(labels map[string]string, key string) string {

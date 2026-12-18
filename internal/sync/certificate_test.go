@@ -14,61 +14,84 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestCertificatePairRotation(t *testing.T) {
+func TestCertificateRotation(t *testing.T) {
 	t.Parallel()
-	for _, failKey := range []bool{false, true} {
-		t.Run(map[bool]string{false: "one rollout for both parts", true: "retrieval failure preserves previous pair"}[failKey], func(t *testing.T) {
+	const path = "certs-production-web"
+	const externalPath = "certificate-manager/cert-id"
+	const versionID = "cert-id-2"
+	const temporaryName = path + "-" + versionID
+
+	for _, tt := range []struct {
+		name       string
+		resume     bool
+		payloadErr error
+	}{
+		{name: "rotate"},
+		{name: "resume after creating the temporary secret", resume: true},
+		{name: "retrieval failure leaves service unchanged", payloadErr: errors.New("bundle unavailable")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
-			engineClient := engine.NewMockClient(ctrl)
+			docker := engine.NewMockClient(ctrl)
 			provider := contracts.NewMockProvider(ctrl)
-			existing := map[string]*engine.ExistingSecret{}
-			external := map[string]contracts.Secret{}
-			originalRefs := []*swarm.SecretReference{}
-			updatedRefs := []*swarm.SecretReference{}
-			for _, part := range []struct{ suffix, label string }{{"crt", "certificate"}, {"pk", "private_key"}} {
-				path := "certs-domain.com-" + part.suffix
-				labels := map[string]string{"type": "certificate", "certificate.part": part.label}
-				secret := engine.ExistingSecret{ID: path + "-old", Path: path, ExternalPath: "external/" + part.suffix, Managed: true,
-					Versions: []engine.ExistingSecretVersion{{ID: path + "-old", ExternalID: "cert-id-1"}}}
-				existing[path] = &secret
-				external[path] = contracts.Secret{Path: path, FullPath: secret.ExternalPath, VersionID: "cert-id-2", Labels: labels}
-				originalRefs = append(originalRefs, engine.NewSecretRef(path, path, secret.ID))
-				updatedRefs = append(updatedRefs, engine.NewSecretRef(path, path+"-cert-id-2", path+"-new"))
-				if failKey && part.suffix == "pk" {
-					provider.EXPECT().GetSecretPayload(gomock.Any(), path).Return(nil, errors.New("private key unavailable"))
-					continue
-				}
-				get := provider.EXPECT().GetSecretPayload(gomock.Any(), path).Return([]byte(part.suffix), nil)
-				create := engineClient.EXPECT().CreateSecretVersion(gomock.Any(), secret, engine.CreatingSecretVersion{
-					Path: path + "-cert-id-2", ExternalID: "cert-id-2", Value: []byte(part.suffix), Labels: labels,
-				}).Return(engine.CreatedSecretVersion{ID: path + "-new", Name: path + "-cert-id-2"}, nil)
-				if failKey {
-					// Map order is intentionally unspecified; the certificate may be prepared before the key fails.
-					get.AnyTimes()
-					create.AnyTimes()
-					continue
-				}
-				engineClient.EXPECT().RemoveSecret(gomock.Any(), secret.ID).Return(nil)
-				engineClient.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
-					Path: path, ExternalPath: secret.ExternalPath, ExternalVersionID: "cert-id-2", Value: []byte(part.suffix), Labels: labels,
-				}).Return(nil)
+			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "certificate_test"})
+			s := NewSynchronizer(docker, provider, group.Secrets, false, secretname.FolderDelimiterDash)
+			labels := map[string]string{"type": "certificate", "certificate.domains": "domain.com"}
+			bundle := []byte("PEM bundle")
+			external := map[string]contracts.Secret{path: {Path: path, FullPath: externalPath, VersionID: versionID, Labels: labels}}
+			parent := engine.ExistingSecret{ID: "old", Path: path, ExternalPath: externalPath, Managed: true,
+				Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "cert-id-1"}}}
+			staged := engine.ExistingSecretVersion{ID: "temporary", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
+			if tt.resume {
+				staged.Name = "084b93db-c007-4801-901b-8227d44f357c"
+				parent.Versions = append(parent.Versions, staged)
 			}
-			engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{newService("service", "web", originalRefs...)}, nil)
-			engineClient.EXPECT().MapSecrets(gomock.Any()).Return(existing, nil)
+			service := func(name, id string) swarm.Service {
+				return newService("service", "web", engine.NewSecretRef("tls.pem", name, id))
+			}
+			services := []swarm.Service{service(path, "old")}
+			if tt.resume {
+				services = append(services, newService("switched", "proxy", engine.NewSecretRef("tls.pem", staged.Name, staged.ID)))
+			}
+			docker.EXPECT().ListServices(gomock.Any()).Return(services, nil)
+			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &parent}, nil)
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
-			if !failKey {
-				engineClient.EXPECT().UpdateService(gomock.Any(), newService("service", "web", updatedRefs...)).Return(nil).Times(1)
+			provider.EXPECT().GetSecretPayload(gomock.Any(), path).Return(bundle, tt.payloadErr)
+			if tt.payloadErr != nil {
+				_, err := s.Sync(t.Context())
+				require.ErrorIs(t, err, tt.payloadErr)
+				return
 			}
-			synchronizer := NewSynchronizer(engineClient, provider, metrics.NewGroup(metrics.CreateGroupParams{Namespace: "certificate_test"}).Secrets, false, secretname.FolderDelimiterDash)
-			result, err := synchronizer.Sync(t.Context())
-			if failKey {
-				require.ErrorContains(t, err, "private key unavailable")
-			} else {
-				require.NoError(t, err)
-				assert.Equal(t, 2, result.Updated)
-				assert.Equal(t, 2, result.RemovedSecrets)
+			if !tt.resume {
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), parent, engine.CreatingSecretVersion{
+					Path: temporaryName, ExternalID: versionID, Value: bundle, Labels: labels,
+				}).Return(engine.CreatedSecretVersion{ID: staged.ID, Name: staged.Name}, nil)
 			}
+			gomock.InOrder(
+				docker.EXPECT().UpdateService(gomock.Any(), service(staged.Name, staged.ID)).Return(nil),
+				docker.EXPECT().RemoveSecret(gomock.Any(), "old").Return(nil),
+				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
+					Path: path, ExternalPath: externalPath, ExternalVersionID: versionID, Value: bundle, Labels: labels,
+				}).Return(nil),
+			)
+			result, err := s.Sync(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, Result{Updated: 1, RemovedSecrets: 1}, result)
+
+			// The following sync moves the service back to the restored logical name.
+			restored := engine.ExistingSecret{ID: "restored", Path: path, ExternalPath: externalPath, Managed: true,
+				Versions: []engine.ExistingSecretVersion{{ID: "restored", ExternalID: versionID}, staged}}
+			docker.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{service(staged.Name, staged.ID)}, nil)
+			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &restored}, nil)
+			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
+			gomock.InOrder(
+				docker.EXPECT().UpdateService(gomock.Any(), service(path, "restored")).Return(nil),
+				docker.EXPECT().RemoveSecret(gomock.Any(), staged.ID).Return(nil),
+			)
+			result, err = s.Sync(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, Result{Skipped: 1, RemovedSecretVersions: 1}, result)
 		})
 	}
 }
@@ -78,8 +101,8 @@ func TestCertificateLabelsOnInitialCreation(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	engineClient := engine.NewMockClient(ctrl)
 	provider := contracts.NewMockProvider(ctrl)
-	labels := map[string]string{"type": "certificate", "certificate.part": "certificate"}
-	path := "certs-domain.com-crt"
+	labels := map[string]string{"type": "certificate"}
+	path := "certs-web"
 	engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{}, nil)
 	engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{}, nil)
 	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
@@ -101,14 +124,14 @@ func TestCertificateNormalizedNameCollision(t *testing.T) {
 		delimiter  secretname.FolderDelimiter
 		wantErr    bool
 	}{
-		{"dash collision", "certs/domain.com/crt", secretname.FolderDelimiterDash, true},
-		{"underscore remains distinct", "certs/domain.com/crt", secretname.FolderDelimiterUnderscore, false},
+		{"dash collision", "certs/web", secretname.FolderDelimiterDash, true},
+		{"underscore remains distinct", "certs/web", secretname.FolderDelimiterUnderscore, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			provider := contracts.NewMockProvider(gomock.NewController(t))
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-				"cert":     {Path: "certs-domain.com-crt", FullPath: "certificate-manager/cert/crt"},
+				"cert":     {Path: "certs-web", FullPath: "certificate-manager/cert"},
 				"ordinary": {Path: tt.path, FullPath: tt.path},
 			}, nil)
 			s := &Synchronizer{secretProvider: provider, folderDelimiter: tt.delimiter}

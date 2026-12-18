@@ -76,8 +76,15 @@ type ExistingSecret struct {
 }
 
 type ExistingSecretVersion struct {
+	// ID identifies the Docker secret.
 	ID string
-
+	// Name is the actual Docker name, including any generated version suffix.
+	Name string
+	// ExternalPath identifies the provider object for this version.
+	ExternalPath string
+	// Managed indicates that cloud-secrets created this version.
+	Managed bool
+	// ExternalID identifies the synchronized provider version.
 	ExternalID string
 
 	updatedAt time.Time

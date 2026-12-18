@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/moby/moby/api/types/swarm"
@@ -41,7 +42,10 @@ func (s *Synchronizer) processExternalSecret(
 		return s.createMissingSecret(ctx, &payload.result, externalSecret, fixedSecretPath)
 	}
 
-	if swarmSecret.LatestVersion().ExternalID == externalSecret.VersionID {
+	// A newer temporary version may be left behind by an interrupted rotation.
+	if slices.ContainsFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
+		return v.ID == swarmSecret.ID && v.ExternalID == externalSecret.VersionID
+	}) {
 		s.enqueueSameVersionServices(
 			payload.pendingServiceUpdates,
 			&payload.pendingServiceUpdateOrder,
@@ -103,14 +107,28 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 		return err
 	}
 
-	createdVersion, err := s.engine.CreateSecretVersion(ctx, *swarmSecret, secretPayload)
-	if err != nil {
-		return fmt.Errorf("create secret version: %w", err)
+	var target engine.CreatedSecretVersion
+	obsolete := *swarmSecret
+	staged := slices.IndexFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
+		return v.Managed && v.ID != swarmSecret.ID &&
+			v.ExternalPath == externalSecret.FullPath && v.ExternalID == externalSecret.VersionID
+	})
+	if staged >= 0 {
+		// Resume with the actual Docker name, which may be a generated UUID.
+		version := swarmSecret.Versions[staged]
+		target = engine.CreatedSecretVersion{ID: version.ID, Name: version.Name}
+		obsolete.Versions = slices.Delete(slices.Clone(swarmSecret.Versions), staged, staged+1)
+	} else {
+		source := *swarmSecret
+		source.ExternalPath = externalSecret.FullPath
+		target, err = s.engine.CreateSecretVersion(ctx, source, secretPayload)
+		if err != nil {
+			return fmt.Errorf("create secret version: %w", err)
+		}
 	}
 
-	swarmSecret.Managed = true
 	payload.pendingVersionRemovals = append(payload.pendingVersionRemovals, SecretVersionRemoval{
-		Secret:       swarmSecret,
+		Secret:       &obsolete,
 		RemoveParent: true,
 	})
 
@@ -119,7 +137,7 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 		&payload.pendingServiceUpdateOrder,
 		payload.services,
 		swarmSecret,
-		createdVersion,
+		target,
 	)
 	payload.pendingSecretRestores = append(payload.pendingSecretRestores, UpdatedSecret{
 		Labels:       externalSecret.Labels,
@@ -195,7 +213,7 @@ func (s *Synchronizer) enqueueUpdatedServices(
 	for _, service := range services {
 		task := pendingServiceUpdates[service.ID]
 		for _, ref := range service.Spec.TaskTemplate.ContainerSpec.Secrets {
-			if !secretReferenceUsesManagedSecret(ref, swarmSecret) {
+			if ref.SecretID == secret.ID || !secretReferenceUsesManagedSecret(ref, swarmSecret) {
 				continue
 			}
 

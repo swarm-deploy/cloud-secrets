@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,29 +19,54 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
+const certificatePrefix = "certs-"
+
+// The prefix already starts with a letter. Swarm also requires an alphanumeric last character.
+var certificateNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]*[A-Za-z0-9]$`)
+
+func validateCertificateName(name string) error {
+	if len(certificatePrefix)+len(name) > secretname.MaxLength {
+		return fmt.Errorf("secret name exceeds %d bytes including %q", secretname.MaxLength, certificatePrefix)
+	}
+	if !certificateNamePattern.MatchString(name) {
+		return errors.New("expected [A-Za-z0-9._-] ending in a letter or digit")
+	}
+	return nil
+}
+
 func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contracts.Secret) error {
 	certificates, err := p.certificateManager.ListCertificates(ctx, p.cfg.ProjectID)
 	if err != nil {
 		return fmt.Errorf("list certificates: %w", err)
 	}
-	payloads := make(map[string][]byte)
-	for _, certificate := range certificates {
-		mapped, values, mapErr := p.loadCertificate(ctx, certificate)
-		if mapErr != nil {
-			return fmt.Errorf("load certificate %q: %w", certificate.ID, mapErr)
-		}
-		for path, secret := range mapped {
-			// Reject both scoped Secret Manager collisions and multiple certificates with the same domain.
-			for _, existing := range secrets {
-				if existing.Path == path {
-					return fmt.Errorf("certificate secret name collision at %q", path)
-				}
-			}
-			secrets[path] = secret
-			payloads[path] = values[path]
-		}
+	// Secret Manager may strip a folder prefix from the logical path.
+	paths := make(map[string]bool, len(secrets)+len(certificates))
+	for _, secret := range secrets {
+		paths[secret.Path] = true
 	}
-	// Publish only complete, validated pairs from a successful listing.
+	payloads := make(map[string][]byte, len(certificates))
+	for _, certificate := range certificates {
+		if nameErr := validateCertificateName(certificate.Name); nameErr != nil {
+			slog.ErrorContext(ctx, "[cloudru] skipping certificate with invalid Docker secret name",
+				slog.String("certificate.id", certificate.ID), slog.String("certificate.name", certificate.Name),
+				slog.Any("err", nameErr))
+			continue
+		}
+		secret, value, loadErr := p.loadCertificate(ctx, certificate)
+		if loadErr != nil {
+			return fmt.Errorf("load certificate %q: %w", certificate.ID, loadErr)
+		}
+		if value == nil {
+			continue
+		}
+		if paths[secret.Path] {
+			return fmt.Errorf("certificate secret name collision at %q", secret.Path)
+		}
+		paths[secret.Path] = true
+		secrets[secret.Path] = secret
+		payloads[secret.Path] = value
+	}
+	// Publish only validated bundles from a successful listing.
 	p.certificateMu.Lock()
 	p.certificatePayloads = payloads
 	p.certificateMu.Unlock()
@@ -48,112 +75,98 @@ func (p *Provider) addCertificates(ctx context.Context, secrets map[string]contr
 
 func (p *Provider) loadCertificate(
 	ctx context.Context, certificate certificateapi.Certificate,
-) (map[string]contracts.Secret, map[string][]byte, error) {
+) (contracts.Secret, []byte, error) {
 	if certificate.ID == "" {
-		return nil, nil, errors.New("missing certificate ID")
+		return contracts.Secret{}, nil, errors.New("missing certificate ID")
 	}
 	versions, err := p.certificateManager.ListVersions(ctx, certificate.ID)
 	if err != nil {
-		return nil, nil, err
+		return contracts.Secret{}, nil, err
 	}
-	versionID, err := activeCertificateVersion(versions, time.Now())
-	if err != nil || versionID == "" {
-		return nil, nil, err
-	}
-	material, err := p.certificateManager.GetMaterial(ctx, certificate.ID, versionID)
+	candidates, err := activeCertificateVersions(versions, time.Now())
 	if err != nil {
-		return nil, nil, err
+		return contracts.Secret{}, nil, err
 	}
-	if material.Version.ID.String() != versionID ||
-		(material.Version.CertificateID != "" && material.Version.CertificateID != certificate.ID) {
-		return nil, nil, errors.New("certificate material belongs to a different version")
+	for _, id := range candidates {
+		versionID := strconv.FormatUint(id, 10)
+		material, getErr := p.certificateManager.GetMaterial(ctx, certificate.ID, versionID)
+		if getErr != nil {
+			return contracts.Secret{}, nil, getErr
+		}
+		if material.Version.ID.String() != versionID ||
+			(material.Version.CertificateID != "" && material.Version.CertificateID != certificate.ID) {
+			return contracts.Secret{}, nil, errors.New("certificate material belongs to a different version")
+		}
+		if !usableCertificateVersion(material.Version) {
+			return contracts.Secret{}, nil, errors.New("selected certificate version is no longer usable")
+		}
+		// Only the leaf gives us NotBefore. Try an older version if this one is outside its validity period.
+		secret, value, mapErr := mapCertificate(certificate, material, time.Now())
+		if mapErr != nil || value != nil {
+			return secret, value, mapErr
+		}
 	}
-	if !usableCertificateVersion(material.Version) {
-		return nil, nil, errors.New("selected certificate version is no longer usable")
-	}
-	return mapCertificate(certificate, material, time.Now())
+	return contracts.Secret{}, nil, nil
 }
 
 func usableCertificateVersion(version certificateapi.Version) bool {
 	return version.Enabled && (version.Status == "VERSION_STATUS_READY" || version.Status == "VERSION_STATUS_WARNING")
 }
 
-func activeCertificateVersion(versions []certificateapi.Version, now time.Time) (string, error) {
-	var latest uint64
+func activeCertificateVersions(versions []certificateapi.Version, now time.Time) ([]uint64, error) {
+	var ids []uint64
 	for _, version := range versions {
 		if !usableCertificateVersion(version) {
 			continue
 		}
 		expiresAt, err := time.Parse(time.RFC3339, version.ExpiresAt)
 		if err != nil {
-			return "", fmt.Errorf("parse certificate version expiration: %w", err)
+			return nil, fmt.Errorf("parse certificate version expiration: %w", err)
 		}
 		if !expiresAt.After(now) {
 			continue
 		}
 		id, err := strconv.ParseUint(version.ID.String(), 10, 64)
 		if err != nil || id == 0 {
-			return "", errors.New("invalid certificate version ID")
+			return nil, errors.New("invalid certificate version ID")
 		}
-		if id > latest {
-			latest = id
-		}
+		ids = append(ids, id)
 	}
-	if latest == 0 {
-		return "", nil
-	}
-	return strconv.FormatUint(latest, 10), nil
+	slices.Sort(ids)
+	slices.Reverse(ids)
+	return ids, nil
 }
 
 func mapCertificate(
 	certificate certificateapi.Certificate, material certificateapi.Material, now time.Time,
-) (map[string]contracts.Secret, map[string][]byte, error) {
+) (contracts.Secret, []byte, error) {
 	fullchain := strings.TrimSpace(material.Version.ServerCertificate) + "\n"
 	if chain := strings.TrimSpace(material.Version.IntermediateCertificate); chain != "" {
 		fullchain += chain + "\n"
 	}
 	leaf, err := validateCertificateMaterial(fullchain, material.PrivateKey)
 	if err != nil {
-		return nil, nil, err
+		return contracts.Secret{}, nil, err
 	}
 	if !leaf.NotAfter.After(now) || leaf.NotBefore.After(now) {
-		return nil, nil, nil
+		return contracts.Secret{}, nil, nil
 	}
 	domains := certificateDomains(leaf)
 	if len(domains) == 0 {
-		return nil, nil, errors.New("certificate has no DNS names or common name")
+		return contracts.Secret{}, nil, errors.New("certificate has no DNS names or common name")
 	}
-	baseDomains := make([]string, 0, len(domains))
-	for _, domain := range domains {
-		baseDomains = append(baseDomains, strings.TrimPrefix(domain, "*."))
+	secret := contracts.Secret{
+		Path:        certificatePrefix + certificate.Name,
+		FullPath:    "certificate-manager/" + certificate.ID,
+		VersionID:   certificate.ID + "-" + material.Version.ID.String(),
+		Description: certificate.Description,
+		Labels: map[string]string{
+			"type":                   "certificate",
+			"certificate.domains":    strings.Join(domains, ","),
+			"certificate.expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
+		},
 	}
-	slices.Sort(baseDomains)
-	base := "certs-" + baseDomains[0]
-	if !validCertificateSecretName(base + "-crt") {
-		return nil, nil, errors.New("certificate domain cannot be represented as a Docker secret name")
-	}
-	secrets := make(map[string]contracts.Secret)
-	payloads := make(map[string][]byte)
-	for _, part := range []struct{ suffix, label, value string }{
-		{"crt", "certificate", fullchain},
-		{"pk", "private_key", material.PrivateKey},
-	} {
-		path := base + "-" + part.suffix
-		secrets[path] = contracts.Secret{
-			Path:        path,
-			FullPath:    "certificate-manager/" + certificate.ID + "/" + part.suffix,
-			VersionID:   certificate.ID + "-" + material.Version.ID.String(),
-			Description: certificate.Description,
-			Labels: map[string]string{
-				"type":                   "certificate",
-				"certificate.domains":    strings.Join(domains, ","),
-				"certificate.expires_at": leaf.NotAfter.UTC().Format(time.RFC3339),
-				"certificate.part":       part.label,
-			},
-		}
-		payloads[path] = []byte(part.value)
-	}
-	return secrets, payloads, nil
+	return secret, []byte(fullchain + strings.TrimSpace(material.PrivateKey) + "\n"), nil
 }
 
 func validateCertificateMaterial(fullchain, privateKey string) (*x509.Certificate, error) {
@@ -197,16 +210,4 @@ func certificateDomains(leaf *x509.Certificate) []string {
 	slices.Sort(domains)
 	domains = slices.Compact(domains)
 	return slices.DeleteFunc(domains, func(domain string) bool { return domain == "" })
-}
-
-func validCertificateSecretName(name string) bool {
-	if len(name) > secretname.MaxLength {
-		return false
-	}
-	for _, char := range name {
-		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' && char != '.' && char != '_' {
-			return false
-		}
-	}
-	return true
 }

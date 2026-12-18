@@ -18,7 +18,7 @@ func TestClient_Reads(t *testing.T) {
 		path string
 		body string
 	}{
-		{"certificates", "/v1/certificate", `{"certificates":[{"id":"cert-id","description":"TLS"}]}`},
+		{"certificates", "/v1/certificate", `{"certificates":[{"id":"cert-id","name":"Web_1","description":"TLS"}]}`},
 		{"versions", "/v1/certificate/cert-id/versions", `{"versions":[{"id":"2","enabled":true,"status":"VERSION_STATUS_READY"}],"nextPageToken":"next"}`},
 		{"material", "/v1/certificate/cert-id/version/2:private_key", `{"privateKey":"PEM key","version":{"id":2,"serverCertificate":"PEM leaf","intermediateCertificate":"PEM chain"}}`},
 	}
@@ -54,7 +54,7 @@ func TestClient_Reads(t *testing.T) {
 			case "certificates":
 				got, readErr := client.ListCertificates(t.Context(), "project & id")
 				require.NoError(t, readErr)
-				assert.Equal(t, []Certificate{{ID: "cert-id", Description: "TLS"}}, got)
+				assert.Equal(t, []Certificate{{ID: "cert-id", Name: "Web_1", Description: "TLS"}}, got)
 			case "versions":
 				got, readErr := client.ListVersions(t.Context(), "cert-id")
 				require.NoError(t, readErr)

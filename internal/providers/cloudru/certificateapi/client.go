@@ -18,6 +18,8 @@ const DefaultAddress = "https://certificatemanager.api.cloud.ru"
 type Certificate struct {
 	// ID identifies the certificate within the project.
 	ID string `json:"id"`
+	// Name is the display name configured in Certificate Manager.
+	Name string `json:"name"`
 	// Description is the certificate's human-readable description.
 	Description string `json:"description"`
 }
@@ -43,7 +45,7 @@ type Version struct {
 // Material is the response for an explicitly selected version and its private key.
 type Material struct {
 	// PrivateKey is the private key in PEM form.
-	PrivateKey string `json:"privateKey"`
+	PrivateKey string `json:"privateKey"` // #nosec G117 -- Required by the Certificate Manager response schema.
 	// Version describes the version to which PrivateKey belongs.
 	Version Version `json:"version"`
 }
@@ -127,7 +129,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, respons
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := c.http.Do(req) // #nosec G704 -- Configured endpoint with escaped path segments and query parameters.
 	if err != nil {
 		return fmt.Errorf("request Certificate Manager: %w", err)
 	}

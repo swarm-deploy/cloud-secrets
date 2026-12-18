@@ -34,6 +34,11 @@ type secretServiceClient interface {
 	Access(context.Context, *v2.AccessSecretRequest, ...grpc.CallOption) (*v2.AccessSecretResponse, error)
 }
 
+type iamTokenClient interface {
+	// GetToken exchanges the configured IAM key and secret for an access token.
+	GetToken(context.Context, *iamAuthV1.GetTokenRequest, ...grpc.CallOption) (*iamAuthV1.GetTokenResponse, error)
+}
+
 type Provider struct {
 	cfg Config
 
