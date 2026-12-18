@@ -24,7 +24,6 @@ func TestClient_Reads(t *testing.T) {
 	}{
 		{"certificates", "/v1/certificate", `{"certificates":[{"id":"cert-id","name":"Web_1","description":"TLS"}]}`},
 		{"versions", "/v1/certificate/cert-id/versions", `{"versions":[` + versionJSON + `],"next_page_token":"next"}`},
-		{"version", "/v1/certificate/cert-id/version/2", versionJSON},
 		{"material", "/v1/certificate/cert-id/version/2:private_key", `{"private_key":"PEM key","version":` + versionJSON + `}`},
 	}
 	wantVersion := Version{
@@ -70,10 +69,6 @@ func TestClient_Reads(t *testing.T) {
 				require.Len(t, got, 2)
 				assert.Equal(t, wantVersion, got[0])
 				assert.Equal(t, "3", got[1].ID.String())
-			case "version":
-				got, readErr := client.GetVersion(t.Context(), "cert-id", "2")
-				require.NoError(t, readErr)
-				assert.Equal(t, wantVersion, got)
 			case "material":
 				got, readErr := client.GetMaterial(t.Context(), "cert-id", "2")
 				require.NoError(t, readErr)

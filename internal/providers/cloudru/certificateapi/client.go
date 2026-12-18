@@ -154,14 +154,6 @@ func (c *Client) ListVersions(ctx context.Context, certificateID string) ([]Vers
 	}
 }
 
-// GetVersion retrieves a single public version without requesting its private key.
-func (c *Client) GetVersion(ctx context.Context, certificateID, versionID string) (Version, error) {
-	var version Version
-	path := "/v1/certificate/" + url.PathEscape(certificateID) + "/version/" + url.PathEscape(versionID)
-	err := c.get(ctx, path, nil, &version)
-	return version, err
-}
-
 // GetMaterial fetches the key and certificate for the exact selected version, never version zero/latest.
 func (c *Client) GetMaterial(ctx context.Context, certificateID, versionID string) (Material, error) {
 	var response Material

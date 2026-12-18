@@ -303,12 +303,12 @@ func TestProviderCertificateCollision(t *testing.T) {
 	require.ErrorContains(t, err, "collision")
 }
 
-func TestLoadCertificateVersionFallback(t *testing.T) {
+func TestLoadCertificateFromList(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		name    string
 		omitPEM bool
-	}{{"public PEM in list", false}, {"public PEM only in version details", true}} {
+	}{{"select currently valid version", false}, {"missing leaf certificate", true}} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			current := certificateFixture(t, []string{"current.test"}, "")
@@ -317,22 +317,14 @@ func TestLoadCertificateVersionFallback(t *testing.T) {
 			expired := certificateFixtureAt(t, []string{"expired.test"}, "", time.Now().Add(-72*time.Hour))
 			expired.Version.ID = "9"
 			expired.Version.ExpiresAt = ""
+			version := current.Version
+			version.ExpiresAt = ""
+			if tt.omitPEM {
+				version.ServerCertificate = ""
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var response any
-				switch r.URL.Path {
-				case "/v1/certificate/cert-id/versions":
-					version := current.Version
-					version.ExpiresAt = ""
-					if tt.omitPEM {
-						version.ServerCertificate = ""
-					}
-					response = map[string]any{"versions": []certificateapi.Version{version, future.Version, expired.Version}}
-				case "/v1/certificate/cert-id/version/7":
-					assert.True(t, tt.omitPEM)
-					response = current.Version
-				default:
-					t.Errorf("unexpected request %s", r.URL.Path)
-				}
+				assert.Equal(t, "/v1/certificate/cert-id/versions", r.URL.Path)
+				response := map[string]any{"versions": []certificateapi.Version{version, future.Version, expired.Version}}
 				assert.NoError(t, json.NewEncoder(w).Encode(response))
 			}))
 			defer server.Close()
@@ -340,6 +332,10 @@ func TestLoadCertificateVersionFallback(t *testing.T) {
 			require.NoError(t, err)
 			provider := certificateProvider{client: client}
 			got, err := provider.loadCertificate(t.Context(), certificateapi.Certificate{ID: "cert-id", Name: "web"})
+			if tt.omitPEM {
+				require.ErrorContains(t, err, "missing leaf certificate")
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, "cert-id-7", got.VersionID)
 			assert.Equal(t, "current.test", got.Labels["certificate.domains"])

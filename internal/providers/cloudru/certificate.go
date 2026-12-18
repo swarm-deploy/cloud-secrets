@@ -86,15 +86,8 @@ func (p *certificateProvider) loadCertificate(
 	}
 	for _, candidate := range candidates {
 		version := candidate.version
-		// Some list responses may omit the public PEM. Never request a key during discovery.
-		if version.ServerCertificate == "" {
-			version, err = p.client.GetVersion(ctx, certificate.ID, candidate.version.ID.String())
-			if err != nil {
-				return contracts.Secret{}, err
-			}
-		}
-		if err = checkVersion(version, certificate.ID, candidate.version.ID.String()); err != nil {
-			return contracts.Secret{}, err
+		if version.CertificateID != "" && version.CertificateID != certificate.ID {
+			return contracts.Secret{}, errors.New("certificate version belongs to a different certificate")
 		}
 		leaf, _, parseErr := parseCertificateChain(version)
 		if parseErr != nil {
