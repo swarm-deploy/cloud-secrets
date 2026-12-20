@@ -20,7 +20,7 @@ require (
 	github.com/prometheus/client_golang v1.23.2
 	github.com/stretchr/testify v1.11.1
 	github.com/swarm-deploy/cloud-secrets/pkg/grpc-api v0.0.0
-	github.com/swarm-deploy/cloud-secrets/pkg/secretlabels v0.0.0
+	github.com/swarm-deploy/cloud-secrets/pkg/secret-labels v0.0.0
 	github.com/swarm-deploy/dockertester v0.1.0
 	go.uber.org/mock v0.6.0
 	google.golang.org/grpc v1.83.0
@@ -81,4 +81,4 @@ require (
 
 replace github.com/swarm-deploy/cloud-secrets/pkg/grpc-api => ./pkg/grpc-api
 
-replace github.com/swarm-deploy/cloud-secrets/pkg/secretlabels => ./pkg/secretlabels
+replace github.com/swarm-deploy/cloud-secrets/pkg/secret-labels => ./pkg/secret-labels
