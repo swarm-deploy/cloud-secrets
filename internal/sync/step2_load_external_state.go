@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 )
 
 const stepLoadExternalState = "load_external_state"

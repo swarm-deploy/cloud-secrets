@@ -9,7 +9,7 @@ import (
 
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	vaultclient "github.com/swarm-deploy/cloud-secrets/internal/providers/vault/api"
-	"github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 )
 
 // Provider reads secrets from HashiCorp Vault KV v2.

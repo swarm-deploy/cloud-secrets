@@ -20,7 +20,7 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru/certificateapi"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
-	"github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 )
 
 const (

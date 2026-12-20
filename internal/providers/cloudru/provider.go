@@ -15,7 +15,7 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/grpcx"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru/certificateapi"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
-	"github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/emptypb"
 
