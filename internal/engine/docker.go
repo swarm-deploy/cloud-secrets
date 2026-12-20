@@ -12,7 +12,7 @@ import (
 	"github.com/moby/moby/api/types/swarm"
 	dock "github.com/moby/moby/client"
 	"github.com/swarm-deploy/cloud-secrets/internal/metrics"
-	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 )
 
 type DockerClient struct {

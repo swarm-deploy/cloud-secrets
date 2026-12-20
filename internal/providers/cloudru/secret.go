@@ -10,7 +10,7 @@ import (
 
 	v2 "github.com/cloudru-tech/secret-manager-sdk/api/v2"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
-	"github.com/swarm-deploy/cloud-secrets/pkg/secretlabels"
+	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
