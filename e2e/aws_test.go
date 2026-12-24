@@ -120,7 +120,9 @@ func TestAWSLive(t *testing.T) {
 			}
 			arn := sdkaws.ToString(created.ARN)
 			t.Cleanup(func() { cleanupAWSSecret(t, client, arn, account, cfg.Region, name) })
-			recordAWSARN(t, arn)
+			if recordErr := recordAWSARN(arn); recordErr != nil {
+				t.Error("could not record test resource identifier")
+			}
 			require.True(t, awsOwnedARN(arn, account, cfg.Region, name), "created resource identity mismatch")
 			t.Cleanup(func() { cleanupAWSSwarmSecrets(t, docker, ids) })
 			capture := awsCapture(t, docker, account, cfg.Region, scope, name, logical, arn, &ids)
@@ -288,17 +290,17 @@ func awsCheckService(t *testing.T, ctx context.Context, docker *dock.Client, nam
 }
 
 // recordAWSARN keeps the original exact identifier for independent post-run verification.
-func recordAWSARN(t *testing.T, arn string) {
-	t.Helper()
+func recordAWSARN(arn string) error {
 	ledger, err := os.OpenFile(os.Getenv("CS_AWS_E2E_ARN_LEDGER"), os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
-		t.Fatal("could not open private ARN ledger")
+		return errors.New("could not open private ARN ledger")
 	}
 	_, writeErr := ledger.WriteString(arn + "\n")
 	closeErr := ledger.Close()
 	if writeErr != nil || closeErr != nil {
-		t.Fatal("could not record test resource identifier")
+		return errors.New("could not record test resource identifier")
 	}
+	return nil
 }
 
 // awsCapture records actual Docker IDs immediately after each Sync, including staged versions.
