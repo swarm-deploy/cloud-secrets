@@ -67,7 +67,12 @@ to a file containing the expected account ID. Set `DOCKER_HOST` to the isolated 
 and `CS_AWS_E2E_SWARM_NODE` to its node ID. The test checks the account and Swarm identity
 before writing. Set `CS_AWS_E2E_ARN_LEDGER` to a new private file outside the repository
 for independent cleanup verification. The test also creates a private companion file
-with the suffix `.names` for interrupted creates. Use the [AWS permissions and cleanup instructions](./docs/usage_aws.md).
+with the suffix `.names` for interrupted creates. In addition to the [sync and gRPC permissions](./docs/usage_aws.md#iam-permissions),
+the test needs `secretsmanager:TagResource`, `secretsmanager:PutSecretValue`,
+`secretsmanager:UpdateSecretVersionStage`, `secretsmanager:DeleteSecret` and
+`secretsmanager:RestoreSecret` under `cloud-secrets-e2e/*`. The test uses STS to
+verify the account. Start with no managed secrets in Swarm because cleanup applies
+to the entire cluster.
 
 ```bash
 AWS_PROFILE=cloud-secrets-e2e CS_AWS_E2E=1 CS_AWS_E2E_ARN_LEDGER=/private/path/new-ledger go test -timeout=40m -count=1 -v -run '^TestAWSLive$' ./e2e
@@ -107,8 +112,6 @@ type Provider interface {
 type Secret struct {
 	// GetPayload loads this secret's value for the current synchronization.
 	GetPayload func(ctx context.Context) ([]byte, error) `json:"-"`
-	// DockerPath optionally overrides the path used for Docker name projection.
-	DockerPath string `json:"-"`
 	// VersionID is the latest external version identifier.
 	VersionID string
 	// Path is the provider path within the synchronization scope.

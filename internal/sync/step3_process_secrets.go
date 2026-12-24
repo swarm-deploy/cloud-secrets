@@ -17,25 +17,8 @@ import (
 const stepProcessSecrets = "process_secrets"
 
 func (s *Synchronizer) processExternalSecrets(ctx context.Context, payload *syncPayload) error {
-	// Providers with ownership checks validate every changed document before the
-	// first write. Unchanged versions never need their payloads loaded.
-	var preloaded map[string][]byte
-	if _, ok := s.secretProvider.(contracts.ReconciliationPolicy); ok {
-		preloaded = make(map[string][]byte)
-		for _, secret := range payload.externalSecrets {
-			existing := payload.swarmSecretsMap[s.prepareSecretPath(secret.LogicalPath())]
-			if s.isCurrent(existing, secret) {
-				continue
-			}
-			value, err := secret.GetPayload(ctx)
-			if err != nil {
-				return fmt.Errorf("get payload of secret %q: %w", secret.Path, err)
-			}
-			preloaded[secret.Path] = value
-		}
-	}
 	for _, externalSecret := range payload.externalSecrets {
-		err := s.processExternalSecret(ctx, payload, externalSecret, preloaded)
+		err := s.processExternalSecret(ctx, payload, externalSecret)
 		if err != nil {
 			return err
 		}
@@ -52,11 +35,10 @@ func (s *Synchronizer) processExternalSecret(
 	ctx context.Context,
 	payload *syncPayload,
 	externalSecret contracts.Secret,
-	preloaded map[string][]byte,
 ) error {
-	fixedSecretPath := s.prepareSecretPath(externalSecret.LogicalPath())
+	fixedSecretPath := s.prepareSecretPath(externalSecret.Path)
 	swarmSecret := payload.swarmSecretsMap[fixedSecretPath]
-	if s.isCurrent(swarmSecret, externalSecret) {
+	if isCurrent(swarmSecret, externalSecret) {
 		payload.enqueueServiceUpdates(swarmSecret, engine.CreatedSecretVersion{ID: swarmSecret.ID, Name: swarmSecret.Path})
 
 		if swarmSecret.Managed && len(swarmSecret.Versions) > 1 {
@@ -70,13 +52,9 @@ func (s *Synchronizer) processExternalSecret(
 		return nil
 	}
 
-	value, loaded := preloaded[externalSecret.Path]
-	if !loaded {
-		var err error
-		value, err = externalSecret.GetPayload(ctx)
-		if err != nil {
-			return fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
-		}
+	value, err := externalSecret.GetPayload(ctx)
+	if err != nil {
+		return fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
 	}
 	if swarmSecret == nil {
 		return s.createMissingSecret(ctx, &payload.result, externalSecret, fixedSecretPath, value)
@@ -84,9 +62,9 @@ func (s *Synchronizer) processExternalSecret(
 	return s.createUpdatedSecretVersion(ctx, payload, externalSecret, swarmSecret, value)
 }
 
-func (s *Synchronizer) isCurrent(existing *engine.ExistingSecret, secret contracts.Secret) bool {
+func isCurrent(existing *engine.ExistingSecret, secret contracts.Secret) bool {
 	return existing != nil && slices.ContainsFunc(existing.Versions, func(v engine.ExistingSecretVersion) bool {
-		return v.ID == existing.ID && v.ExternalID == secret.VersionID && s.sameSource(secret, v)
+		return v.ID == existing.ID && v.ExternalID == secret.VersionID
 	})
 }
 
@@ -175,17 +153,12 @@ func (p *syncPayload) reserveVersionName(name string) string {
 	}
 }
 
-func (s *Synchronizer) sameSource(secret contracts.Secret, version engine.ExistingSecretVersion) bool {
-	policy, ok := s.secretProvider.(contracts.ReconciliationPolicy)
-	return !ok || policy.SameSource(secret, version)
-}
-
 func (s *Synchronizer) stagedVersionIndex(parent *engine.ExistingSecret, secret contracts.Secret) int {
 	return slices.IndexFunc(parent.Versions, func(v engine.ExistingSecretVersion) bool {
 		if !v.Managed || v.ID == parent.ID || v.ExternalID != secret.VersionID {
 			return false
 		}
-		if v.ExternalPath == secret.FullPath && s.sameSource(secret, v) {
+		if v.ExternalPath == secret.FullPath {
 			return true
 		}
 		// Before the upgrade, Vault omitted the path on both the parent and its temporary version.
@@ -198,7 +171,7 @@ func (s *Synchronizer) updatedSecretVersion(
 ) engine.CreatingSecretVersion {
 	return engine.CreatingSecretVersion{
 		Labels:      externalSecret.Labels,
-		Path:        secretname.Generate(externalSecret.LogicalPath(), s.folderDelimiter, externalSecret.VersionID),
+		Path:        secretname.Generate(externalSecret.Path, s.folderDelimiter, externalSecret.VersionID),
 		Description: externalSecret.Description,
 		ExternalID:  externalSecret.VersionID,
 		Value:       value,

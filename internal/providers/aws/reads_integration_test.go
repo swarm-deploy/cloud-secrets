@@ -20,8 +20,8 @@ import (
 func TestIntegrationSharedDocumentReads(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	client := NewMockClient(ctrl)
-	identity := NewMockIdentityClient(ctrl)
-	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, identity, time.Now)
+
+	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, time.Now)
 	ctx := context.Background()
 	name := "cloud-secrets-e2e/run/postgres"
 	arn := "arn:aws:secretsmanager:eu-north-1:123456789012:secret:" + name + "-abcdef"
@@ -63,7 +63,7 @@ func TestIntegrationSharedDocumentReads(t *testing.T) {
 func TestIntegrationAllFieldsReadCache(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	client := NewMockClient(ctrl)
-	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, NewMockIdentityClient(ctrl), time.Now)
+	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, time.Now)
 	ctx := context.Background()
 	name := "cloud-secrets-e2e/run/postgres"
 	arn := "arn:aws:secretsmanager:eu-north-1:123456789012:secret:" + name + "-abcdef"
@@ -103,7 +103,7 @@ func TestIntegrationAllFieldsReadCache(t *testing.T) {
 func TestIntegrationReadCountsThroughSynchronizer(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	client := NewMockClient(ctrl)
-	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, NewMockIdentityClient(ctrl), time.Now)
+	provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, time.Now)
 	docker := engine.NewMockClient(ctrl)
 	ctx := context.Background()
 	name := "cloud-secrets-e2e/run/postgres"
@@ -124,7 +124,7 @@ func TestIntegrationReadCountsThroughSynchronizer(t *testing.T) {
 	docker.EXPECT().ListServices(gomock.Any()).AnyTimes().Return([]swarm.Service{}, nil)
 	docker.EXPECT().MapSecrets(gomock.Any()).AnyTimes().DoAndReturn(func(context.Context) (map[string]*engine.ExistingSecret, error) { return state, nil })
 	docker.EXPECT().CreateSecret(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(func(_ context.Context, spec engine.CreatingSecret) error {
-		v := engine.ExistingSecretVersion{ID: spec.Path, Name: spec.Path, ExternalPath: spec.ExternalPath, ExternalID: spec.ExternalVersionID, Managed: true, Labels: spec.Labels, Type: "secret"}
+		v := engine.ExistingSecretVersion{ID: spec.Path, Name: spec.Path, ExternalPath: spec.ExternalPath, ExternalID: spec.ExternalVersionID, Managed: true, Type: "secret"}
 		state[spec.Path] = &engine.ExistingSecret{ID: spec.Path, Path: spec.Path, ExternalPath: spec.ExternalPath, Managed: true, Versions: []engine.ExistingSecretVersion{v}}
 		return nil
 	})
@@ -166,4 +166,97 @@ func TestIntegrationReadCountsThroughSynchronizer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, result.Updated)
 	require.Equal(t, 4, reads, "rotation loads once")
+}
+
+func TestSyncReadsEachDocumentWhenNeeded(t *testing.T) {
+	t.Parallel()
+	p, client := testProvider(t, time.Now)
+	docker := engine.NewMockClient(gomock.NewController(t))
+	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_lazy"})
+	s := syncer.NewSynchronizer(docker, p, group.Secrets, true, p.cfg.FolderDelimiter)
+	entries := []types.SecretListEntry{testEntry(testName, ""), testEntry("production/redis", "")}
+	docker.EXPECT().ListServices(gomock.Any()).Return(nil, nil)
+	docker.EXPECT().MapSecrets(gomock.Any()).Return(nil, nil)
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: entries}, nil)
+
+	// Map iteration order is unspecified. Whichever document is read first must be written before the next read.
+	var first types.SecretListEntry
+	gomock.InOrder(
+		client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, in *secretsmanager.GetSecretValueInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
+				for _, entry := range entries {
+					if *entry.ARN == *in.SecretId {
+						first = entry
+						return testGet(entry, "synthetic"), nil
+					}
+				}
+				t.Fatal("unexpected AWS secret")
+				return nil, nil
+			}),
+		docker.EXPECT().CreateSecret(gomock.Any(), gomock.Any()).Do(func(_ context.Context, spec engine.CreatingSecret) {
+			require.Equal(t, *first.Name, spec.ExternalPath)
+			require.Equal(t, testVersion, spec.ExternalVersionID)
+		}),
+		client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(nil, context.DeadlineExceeded),
+	)
+	result, err := s.Sync(t.Context())
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 1, result.Created)
+}
+
+func TestSyncCleanupOnFirstListing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		scheduled, used, cleanup bool
+		removed                  int
+	}{
+		{"scheduled deletion", true, false, true, 1},
+		{"removed from extract tag", false, false, true, 1},
+		{"field still in use", false, true, true, 0},
+		{"cleanup disabled", true, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, client := testProvider(t, time.Now)
+			docker := engine.NewMockClient(gomock.NewController(t))
+			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_cleanup"})
+			s := syncer.NewSynchronizer(docker, p, group.Secrets, tc.cleanup, p.cfg.FolderDelimiter)
+			entry := testEntry(testName, "username")
+			state := map[string]*engine.ExistingSecret{}
+			add := func(name string) {
+				state[name] = &engine.ExistingSecret{
+					ID: name, Path: name, ExternalPath: testName, Managed: true,
+					Versions: []engine.ExistingSecretVersion{{
+						ID: name, Name: name, Managed: true, ExternalPath: testName, ExternalID: testVersion,
+					}},
+				}
+			}
+			add("postgres-password")
+			if tc.scheduled {
+				entry.DeletedDate = sdkaws.Time(time.Now())
+			} else {
+				add("postgres-username")
+			}
+			var services []swarm.Service
+			if tc.used {
+				var service swarm.Service
+				service.Spec.TaskTemplate.ContainerSpec = &swarm.ContainerSpec{Secrets: []*swarm.SecretReference{
+					{SecretID: "postgres-password", SecretName: "postgres-password"},
+				}}
+				services = append(services, service)
+			}
+			loads := 1
+			if tc.cleanup {
+				loads++
+			}
+			docker.EXPECT().ListServices(gomock.Any()).Times(loads).Return(services, nil)
+			docker.EXPECT().MapSecrets(gomock.Any()).Times(loads).Return(state, nil)
+			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: []types.SecretListEntry{entry}}, nil)
+			docker.EXPECT().RemoveSecret(gomock.Any(), "postgres-password").Times(tc.removed).Return(nil)
+			result, err := s.Sync(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tc.removed, result.RemovedSecrets)
+		})
+	}
 }

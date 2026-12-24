@@ -20,7 +20,7 @@ import (
 	"github.com/swarm-deploy/dockertester"
 )
 
-func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanager.Client, docker *dock.Client, provider *provideraws.Provider, synchronizer *syncer.Synchronizer, scope, name, logical, arn, original string, initialIDs, checks map[string]string, capture func(context.Context)) {
+func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanager.Client, docker *dock.Client, provider *provideraws.Provider, synchronizer *syncer.Synchronizer, name, logical, arn, original string, versions map[string]bool, initialIDs, checks map[string]string, capture func(context.Context)) {
 	t.Helper()
 	services := dockertester.NewServiceTester(docker)
 	for _, id := range checks {
@@ -36,6 +36,7 @@ func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanag
 	}
 	pending := sdkaws.ToString(put.VersionId)
 	require.NotEmpty(t, pending)
+	versions[pending] = true
 	awsWaitStages(t, ctx, client, name, arn, original, pending)
 	_, err = synchronizer.Sync(ctx)
 	capture(ctx)
@@ -71,7 +72,7 @@ func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanag
 	checkID, _ = awsCheckService(t, ctx, docker, logical+"-username", restored.ID, []byte("synthetic-user"))
 	require.NoError(t, services.DeleteAndWait(ctx, checkID))
 	require.Equal(t, otherTask, awsRunningTask(t, ctx, docker, unrelated), "unrelated service restarted on rollback")
-	// Test a recoverable deletion with the cleanup policy enabled.
+	// Scheduled deletion removes only the unused field. Restore must recreate it.
 	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_cleanup_e2e"})
 	cleanupSync := syncer.NewSynchronizer(engine.NewDockerClient(docker, group.Docker), provider, group.Secrets, true, secretname.FolderDelimiterDash)
 	_, err = client.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{SecretId: sdkaws.String(arn), RecoveryWindowInDays: sdkaws.Int64(7)})
@@ -84,8 +85,8 @@ func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanag
 	capture(ctx)
 	require.NoError(t, syncErr)
 	kept := awsFindSecret(t, ctx, docker, logical+"-username", name)
-	require.Equal(t, restored.ID, kept.ID, "recoverable source lost its Docker secret")
-	require.Equal(t, restoredPassword.ID, awsFindSecret(t, ctx, docker, logical+"-password", name).ID, "recoverable source lost its unused field")
+	require.Equal(t, restored.ID, kept.ID, "scheduled deletion removed a field used by a service")
+	require.False(t, awsHasSecret(ctx, docker, restoredPassword.ID), "unused field survived cleanup")
 	_, err = client.RestoreSecret(ctx, &secretsmanager.RestoreSecretInput{SecretId: sdkaws.String(arn)})
 	if err != nil {
 		t.Fatal("could not restore test source")
@@ -93,6 +94,7 @@ func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanag
 	awsWaitDeletedDate(t, ctx, client, arn, false)
 	_ = awsWaitVersion(t, ctx, docker, provider, synchronizer, logical+"-username", name, original, capture)
 	afterRestore := awsWaitVersion(t, ctx, docker, provider, synchronizer, logical+"-password", name, original, capture)
+	require.NotEqual(t, restoredPassword.ID, afterRestore.ID)
 	checkID, _ = awsCheckService(t, ctx, docker, logical+"-password", afterRestore.ID, []byte("synthetic-pass"))
 	require.NoError(t, services.DeleteAndWait(ctx, checkID))
 	// Add extra without a version change; exclude the used username and later an unused extra.
@@ -116,24 +118,8 @@ func awsRotationRecovery(t *testing.T, ctx context.Context, client *secretsmanag
 	_, err = cleanupSync.Sync(ctx)
 	capture(ctx)
 	require.NoError(t, err)
-	deadline := time.Now().Add(8 * time.Minute)
-	for {
-		select {
-		case <-ctx.Done():
-			t.Fatal("cleanup timed out")
-		case <-time.After(15 * time.Second):
-		}
-		_, syncErr := cleanupSync.Sync(ctx)
-		capture(ctx)
-		if syncErr == nil && !awsHasSecret(ctx, docker, extra.ID) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("unused excluded field was not safely cleaned")
-		}
-	}
+	require.False(t, awsHasSecret(ctx, docker, extra.ID), "excluded unused field survived cleanup")
 	require.Equal(t, user.ID, awsFindSecret(t, ctx, docker, logical+"-username", name).ID, "used field removed during cleanup")
-	_ = scope
 }
 
 func awsSetTag(t *testing.T, ctx context.Context, client *secretsmanager.Client, arn, value string) {

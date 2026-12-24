@@ -10,7 +10,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
@@ -29,25 +28,16 @@ type pendingCreate struct {
 	readVersion string
 }
 
-// Only identity and selection are needed to verify orphan candidates.
-type listedSource struct {
-	sourceID
-	selection
-}
-
 // Provider reads metadata on each list. Only metadata survives across lists.
 type Provider struct {
-	cfg      Config
-	client   Client
-	identity IdentityClient
-	now      func() time.Time
+	cfg    Config
+	client Client
+	now    func() time.Time
 
-	listMu       sync.Mutex
-	mu           sync.Mutex
-	pending      map[string]pendingCreate
-	fields       map[sourceID][]string
-	observations map[orphanKey]observation
-	listed       map[string]listedSource
+	listMu  sync.Mutex
+	mu      sync.Mutex
+	pending map[string]pendingCreate
+	fields  map[sourceID][]string
 }
 
 // NewProvider uses the standard AWS SDK credential chain.
@@ -62,15 +52,14 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	if err != nil {
 		return nil, safeError("load AWS configuration", err)
 	}
-	return newProviderWithClient(cfg, secretsmanager.NewFromConfig(sdk), sts.NewFromConfig(sdk), time.Now), nil
+	return newProviderWithClient(cfg, secretsmanager.NewFromConfig(sdk), time.Now), nil
 }
 
-func newProviderWithClient(cfg Config, client Client, identity IdentityClient, now func() time.Time) *Provider {
+func newProviderWithClient(cfg Config, client Client, now func() time.Time) *Provider {
 	return &Provider{
-		cfg: cfg, client: client, identity: identity, now: now,
-		pending:      make(map[string]pendingCreate),
-		fields:       make(map[sourceID][]string),
-		observations: make(map[orphanKey]observation),
+		cfg: cfg, client: client, now: now,
+		pending: make(map[string]pendingCreate),
+		fields:  make(map[sourceID][]string),
 	}
 }
 

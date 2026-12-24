@@ -20,8 +20,8 @@ func TestIntegrationPagination(t *testing.T) {
 		t.Run(map[bool]string{false: "empty intermediate page", true: "second page fails"}[fail], func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			client := NewMockClient(ctrl)
-			identity := NewMockIdentityClient(ctrl)
-			provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, identity, time.Now)
+
+			provider := newProviderWithClient(Config{Region: "eu-north-1", SecretPrefix: "cloud-secrets-e2e/run/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}, client, time.Now)
 			token := "next"
 			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, in *secretsmanager.ListSecretsInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {
 				require.Nil(t, in.NextToken)

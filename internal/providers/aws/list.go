@@ -20,7 +20,6 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	defer p.listMu.Unlock()
 
 	p.mu.Lock()
-	p.listed = nil
 	for name, created := range p.pending {
 		if !p.now().Before(created.expires) {
 			delete(p.pending, name)
@@ -28,16 +27,6 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	}
 	pending := maps.Clone(p.pending)
 	p.mu.Unlock()
-
-	// A partial page or a failed expansion may have revealed a restored source.
-	// An unsuccessful list must never carry an earlier absence into the next cycle.
-	defer func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if p.listed == nil {
-			clear(p.observations)
-		}
-	}()
 
 	sources, err := p.list(ctx)
 	if err != nil {
@@ -54,17 +43,9 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.fields = fields
-	p.listed = make(map[string]listedSource, len(sources))
 	for name, src := range sources {
-		p.listed[name] = listedSource{sourceID: src.sourceID, selection: src.selection}
 		if created, ok := confirmed[name]; ok && created.readVersion == src.version && p.pending[name] == created {
 			delete(p.pending, name)
-		}
-	}
-	for key, previous := range p.observations {
-		src, present := sources[key.name]
-		if present && (previous.missing || src.sourceID != previous.sourceID || src.selection.includes(key.field)) {
-			delete(p.observations, key)
 		}
 	}
 	return secrets, nil
@@ -108,13 +89,7 @@ func (p *Provider) addPage(sources map[string]source, entries []types.SecretList
 		if name == "" {
 			return errors.New("AWS ListSecrets returned an unnamed secret")
 		}
-		if !strings.HasPrefix(name, p.cfg.prefix()) {
-			continue
-		}
-		if entry.DeletedDate != nil {
-			p.mu.Lock()
-			p.resetObservations(name)
-			p.mu.Unlock()
+		if !strings.HasPrefix(name, p.cfg.prefix()) || entry.DeletedDate != nil {
 			continue
 		}
 		if _, exists := sources[name]; exists {
@@ -135,26 +110,30 @@ func (p *Provider) includeCreated(
 	confirmed := make(map[string]pendingCreate)
 	for name, created := range pending {
 		listed, found := sources[name]
-		if found && listed.arn == created.arn &&
+		sameARN := found && listed.arn == created.arn
+		if sameARN &&
 			(listed.version == created.version || listed.version == created.readVersion) {
 			confirmed[name] = created
 			continue
 		}
-		out, err := p.describe(ctx, created.arn)
+		out, err := p.describeCreated(ctx, name, created)
 		if err != nil {
 			return nil, fmt.Errorf("confirm AWS creation, retry Sync: %w", err)
 		}
-		if out == nil || out.DeletedDate != nil || aws.ToString(out.Name) != name || aws.ToString(out.ARN) != created.arn {
-			return nil, errors.New("AWS creation is not yet visible, retry Sync")
+		if out.DeletedDate != nil {
+			if sameARN {
+				delete(sources, name)
+			}
+			continue
 		}
 		src, err := p.described(out)
 		if err != nil {
 			return nil, fmt.Errorf("confirm AWS creation, retry Sync: %w", err)
 		}
-		if found && listed.arn == src.arn && listed.version != src.version {
+		if sameARN && listed.version != src.version {
 			return nil, errors.New("conflicting AWS versions after creation, retry Sync")
 		}
-		if found && listed.sourceID == src.sourceID {
+		if sameARN {
 			confirmed[name] = created
 		}
 		sources[name] = src
@@ -162,18 +141,22 @@ func (p *Provider) includeCreated(
 	return confirmed, nil
 }
 
-var errMissingSource = errors.New("AWS DescribeSecret: ResourceNotFoundException")
-
-func (p *Provider) describe(ctx context.Context, id string) (*secretsmanager.DescribeSecretOutput, error) {
-	out, err := p.client.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: aws.String(id)})
+func (p *Provider) describeCreated(
+	ctx context.Context, name string, created pendingCreate,
+) (*secretsmanager.DescribeSecretOutput, error) {
+	out, err := p.client.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: aws.String(created.arn)})
 	if err != nil {
-		if errors.As(err, new(*types.ResourceNotFoundException)) {
-			return nil, errMissingSource
-		}
 		return nil, safeError("AWS DescribeSecret", err)
 	}
-	if out == nil {
-		return nil, errors.New("AWS DescribeSecret returned no metadata")
+	if out == nil || aws.ToString(out.Name) != name || aws.ToString(out.ARN) != created.arn {
+		return nil, errors.New("AWS creation is not yet visible")
+	}
+	if out.DeletedDate != nil {
+		p.mu.Lock()
+		if p.pending[name] == created {
+			delete(p.pending, name)
+		}
+		p.mu.Unlock()
 	}
 	return out, nil
 }
@@ -200,8 +183,6 @@ func (p *Provider) expand(
 				return nil, nil, err
 			}
 			fields[src.sourceID] = keys
-			src.selection.fields = keys
-			sources[name] = src
 		} else if keys == nil {
 			keys = []string{""}
 		}

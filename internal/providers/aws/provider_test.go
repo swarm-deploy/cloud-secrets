@@ -52,13 +52,13 @@ func testDescribe(entry types.SecretListEntry) *secretsmanager.DescribeSecretOut
 	}
 }
 
-func testProvider(t *testing.T, now func() time.Time) (*Provider, *MockClient, *MockIdentityClient) {
+func testProvider(t *testing.T, now func() time.Time) (*Provider, *MockClient) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	client := NewMockClient(ctrl)
-	identity := NewMockIdentityClient(ctrl)
+
 	cfg := Config{Region: testRegion, SecretPrefix: "production/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}
-	return newProviderWithClient(cfg, client, identity, now), client, identity
+	return newProviderWithClient(cfg, client, now), client
 }
 
 func TestCreateAndListPaths(t *testing.T) {
@@ -76,7 +76,7 @@ func TestCreateAndListPaths(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			provider, client, _ := testProvider(t, time.Now)
+			provider, client := testProvider(t, time.Now)
 			provider.cfg.SecretPrefix, provider.cfg.SecretOmitPrefix = tt.prefix, tt.omit
 			provider.cfg.FolderDelimiter = secretname.FolderDelimiterUnderscore
 			entry := testEntry(tt.full, "")
@@ -106,10 +106,11 @@ func TestCreateAndListPaths(t *testing.T) {
 			cancel()
 			require.NoError(t, err)
 			require.Len(t, list, 1)
-			secret := list[tt.path]
+			secret := list[strings.TrimPrefix(tt.path, "/")]
+			assert.Equal(t, strings.TrimPrefix(tt.path, "/"), secret.Path)
 			assert.Equal(t, tt.full, secret.FullPath)
 			assert.Equal(t, *entry.Description, secret.Description)
-			name, err := provider.cfg.dockerName(secret.LogicalPath())
+			name, err := provider.cfg.dockerName(secret.Path)
 			require.NoError(t, err)
 			assert.Equal(t, tt.docker, name)
 			out := testGet(entry, string(tt.value))
@@ -142,7 +143,7 @@ func TestInvalidCreate(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p, _, _ := testProvider(t, time.Now)
+			p, _ := testProvider(t, time.Now)
 			_, err := p.CreateSecret(t.Context(), tt.req)
 			require.ErrorIs(t, err, contracts.ErrInvalidCreateRequest)
 		})
@@ -183,7 +184,7 @@ func TestInvalidAWSListing(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p, client, _ := testProvider(t, time.Now)
+			p, client := testProvider(t, time.Now)
 			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: tt.entries}, nil)
 			result, err := p.ListSecrets(t.Context())
 			require.Error(t, err)
@@ -205,7 +206,7 @@ func TestGetRejectsInconsistentVersion(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p, client, _ := testProvider(t, time.Now)
+			p, client := testProvider(t, time.Now)
 			entry := testEntry(testName, "")
 			out := testGet(entry, "synthetic private data")
 			tt.change(out)

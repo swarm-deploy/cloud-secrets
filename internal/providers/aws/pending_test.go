@@ -33,7 +33,7 @@ func TestPendingCreate(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			now := time.Unix(100, 0)
-			p, client, _ := testProvider(t, func() time.Time { return now })
+			p, client := testProvider(t, func() time.Time { return now })
 			entry := testEntry(testName, "")
 			createPending(t, p, client, entry)
 			page := &secretsmanager.ListSecretsOutput{}
@@ -67,7 +67,7 @@ func TestPendingCreate(t *testing.T) {
 				assert.Nil(t, list)
 			} else {
 				require.NoError(t, err)
-				assert.Equal(t, "abcdef", list["postgres"].Labels[suffixLabel])
+				require.Contains(t, list, "postgres")
 				var getErr error
 				if scenario == "read failed" {
 					getErr = &types.ResourceNotFoundException{}
@@ -102,7 +102,7 @@ func TestPendingCreate(t *testing.T) {
 
 func TestCreateDuringList(t *testing.T) {
 	t.Parallel()
-	p, client, _ := testProvider(t, time.Now)
+	p, client := testProvider(t, time.Now)
 	entry := testEntry(testName, "")
 	start, release := make(chan struct{}), make(chan struct{})
 	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -132,36 +132,9 @@ func TestCreateDuringList(t *testing.T) {
 	require.Contains(t, list, "postgres")
 }
 
-func TestSyncReplacementWithSameVersion(t *testing.T) {
+func TestMissingFieldRejectsEntireDocument(t *testing.T) {
 	t.Parallel()
-	p, client, _ := testProvider(t, time.Now)
-	docker := engine.NewMockClient(gomock.NewController(t))
-	entry := testEntry(testName, "")
-	parent := testExisting(t, p, entry, "")
-	entry.ARN = sdk.String("arn:aws:secretsmanager:eu-central-1:123456789012:secret:production/postgres-newARN")
-	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_test"})
-	s := cloudsync.NewSynchronizer(docker, contracts.WithMetrics(p, group.Provider), group.Secrets, false, p.cfg.FolderDelimiter)
-	docker.EXPECT().ListServices(gomock.Any()).Return(nil, nil)
-	docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{parent.Path: parent}, nil)
-	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
-		SecretList: []types.SecretListEntry{entry},
-	}, nil)
-	client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(entry, "synthetic"), nil)
-	docker.EXPECT().CreateSecretVersion(gomock.Any(), *parent, gomock.Any()).Return(engine.CreatedSecretVersion{ID: "temp", Name: "temp"}, nil)
-	docker.EXPECT().RemoveSecret(gomock.Any(), parent.ID).Return(nil)
-	docker.EXPECT().CreateSecret(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, spec engine.CreatingSecret) error {
-		assert.Equal(t, "newARN", spec.Labels[suffixLabel])
-		assert.Equal(t, "postgres", spec.Path)
-		return nil
-	})
-	result, err := s.Sync(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, 1, result.Updated)
-}
-
-func TestInvalidJSONStopsSyncBeforeWrites(t *testing.T) {
-	t.Parallel()
-	p, client, _ := testProvider(t, time.Now)
+	p, client := testProvider(t, time.Now)
 	docker := engine.NewMockClient(gomock.NewController(t))
 	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_test"})
 	s := cloudsync.NewSynchronizer(docker, contracts.WithMetrics(p, group.Provider), group.Secrets, true, p.cfg.FolderDelimiter)
@@ -179,7 +152,7 @@ func TestInvalidJSONStopsSyncBeforeWrites(t *testing.T) {
 
 func TestPendingDoesNotOverwriteConflictingCurrentVersion(t *testing.T) {
 	t.Parallel()
-	p, client, _ := testProvider(t, time.Now)
+	p, client := testProvider(t, time.Now)
 	entry := testEntry(testName, "")
 	createPending(t, p, client, entry)
 	listed := entry
@@ -195,4 +168,18 @@ func TestPendingDoesNotOverwriteConflictingCurrentVersion(t *testing.T) {
 	require.ErrorContains(t, err, "retry Sync")
 	assert.Nil(t, list)
 	assert.Len(t, p.pending, 1)
+}
+
+func TestPendingCreateScheduledForDeletion(t *testing.T) {
+	t.Parallel()
+	p, client := testProvider(t, time.Now)
+	entry := testEntry(testName, "")
+	createPending(t, p, client, entry)
+	entry.DeletedDate = sdk.Time(time.Now())
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{}, nil)
+	client.EXPECT().DescribeSecret(gomock.Any(), gomock.Any()).Return(testDescribe(entry), nil)
+	list, err := p.ListSecrets(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, list)
+	assert.Empty(t, p.pending)
 }

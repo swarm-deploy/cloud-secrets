@@ -195,7 +195,6 @@ func existingVersion(ctx context.Context, secret swarm.Secret) ExistingSecretVer
 		slog.ErrorContext(ctx, "[engine] invalid secret metadata", slog.String("secret.id", secret.ID), slog.Any("err", err))
 	}
 	return ExistingSecretVersion{
-		Labels:       secret.Spec.Labels,
 		ID:           secret.ID,
 		Name:         secret.Spec.Name,
 		Type:         string(meta.Type),

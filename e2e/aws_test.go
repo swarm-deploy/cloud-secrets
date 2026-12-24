@@ -78,6 +78,12 @@ func TestAWSLive(t *testing.T) {
 	require.Equal(t, 1, info.Info.Swarm.Nodes)
 	require.NotEmpty(t, os.Getenv("CS_AWS_E2E_SWARM_NODE"))
 	require.Equal(t, os.Getenv("CS_AWS_E2E_SWARM_NODE"), info.Info.Swarm.NodeID, "unexpected Swarm node")
+	// Cleanup covers all managed secrets in this Swarm, including other prefixes.
+	existing, err := docker.SecretList(ctx, dock.SecretListOptions{})
+	require.NoError(t, err)
+	for _, item := range existing.Items {
+		require.NotEqual(t, "true", item.Spec.Labels["cloud-secrets.secret.managed"], "AWS E2E requires a Swarm without managed secrets")
+	}
 	client := secretsmanager.NewFromConfig(cfg)
 	prefix := "cloud-secrets-e2e/" + uuid.NewString() + "/"
 
@@ -125,7 +131,10 @@ func TestAWSLive(t *testing.T) {
 			}
 			require.True(t, awsOwnedARN(arn, account, cfg.Region, name), "created resource identity mismatch")
 			t.Cleanup(func() { cleanupAWSSwarmSecrets(t, docker, ids) })
-			capture := awsCapture(t, docker, account, cfg.Region, scope, name, logical, arn, &ids)
+			original := sdkaws.ToString(created.VersionId)
+			require.NotEmpty(t, original)
+			versions := map[string]bool{original: true}
+			capture := awsCapture(t, docker, name, logical, versions, &ids)
 			deadline := time.Now().Add(6 * time.Minute)
 			for {
 				values, listErr := provider.ListSecrets(ctx)
@@ -176,7 +185,7 @@ func TestAWSLive(t *testing.T) {
 						require.Equal(t, tasksBefore[suffix], tasks.Items[0].ID, "unchanged sync replaced task")
 					}
 					if tc.name == "selected" {
-						awsRotationRecovery(t, ctx, client, docker, provider, synchronizer, scope, name, logical, arn, sdkaws.ToString(created.VersionId), matched, services, capture)
+						awsRotationRecovery(t, ctx, client, docker, provider, synchronizer, name, logical, arn, original, versions, matched, services, capture)
 					}
 					return
 				}
@@ -304,10 +313,9 @@ func recordAWSARN(arn string) error {
 }
 
 // awsCapture records actual Docker IDs immediately after each Sync, including staged versions.
-func awsCapture(t *testing.T, client *dock.Client, account, region, scope, source, logical, arn string, ids *[]string) func(context.Context) {
+func awsCapture(t *testing.T, client *dock.Client, source, logical string, versions map[string]bool, ids *[]string) func(context.Context) {
 	t.Helper()
 	allowed := map[string]bool{logical: true, logical + "-username": true, logical + "-password": true, logical + "-extra": true, logical + "-count": true}
-	suffix := arn[len(arn)-6:]
 	return func(_ context.Context) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -322,7 +330,7 @@ func awsCapture(t *testing.T, client *dock.Client, account, region, scope, sourc
 			if !allowed[labels["logical_path"]] {
 				continue
 			}
-			if labels["external_path"] != source || labels["cloud-secrets.secret.managed"] != "true" || labels["aws.secretsmanager.account"] != account || labels["aws.secretsmanager.region"] != region || labels["aws.secretsmanager.partition"] != "aws" || labels["aws.secretsmanager.scope"] != scope || labels["aws.secretsmanager.suffix"] != suffix {
+			if labels["external_path"] != source || labels["cloud-secrets.secret.managed"] != "true" || !versions[labels["external_version_id"]] {
 				t.Fatal("conflicting test Docker secret ownership")
 			}
 			if !seen[item.ID] {

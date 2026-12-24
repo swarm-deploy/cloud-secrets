@@ -53,7 +53,7 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 	controller := grpcapi.NewControllerClient(conn)
 	value := []byte("synthetic-grpc-value")
 	var arn string
-	identity := awsGRPCIdentity{name: name, account: account, region: region, scope: scope}
+	identity := awsGRPCIdentity{name: name, account: account, region: region}
 	created := false
 	recorded := false
 	snapshots := []swarm.Secret{}
@@ -69,6 +69,11 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 			described, describeErr := client.DescribeSecret(resolveCtx, &secretsmanager.DescribeSecretInput{SecretId: sdkaws.String(name)})
 			if describeErr == nil {
 				candidate := sdkaws.ToString(described.ARN)
+				if len(described.VersionIdsToStages) == 0 {
+					time.Sleep(time.Second)
+					continue
+				}
+				identity.versions = described.VersionIdsToStages
 				if !identity.accept(sdkaws.ToString(described.Name), candidate, snapshots) {
 					return errors.New("unconfirmed test resource ownership")
 				}
@@ -156,7 +161,7 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 	var secretID string
 	for {
 		for _, item := range snapshots {
-			if item.Spec.Name == logical && item.Spec.Labels["external_path"] == name && item.Spec.Labels["aws.secretsmanager.suffix"] == arn[len(arn)-6:] {
+			if _, known := identity.versions[item.Spec.Labels["external_version_id"]]; known && item.Spec.Name == logical && item.Spec.Labels["external_path"] == name {
 				secretID = item.ID
 			}
 		}
@@ -188,8 +193,9 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 
 // awsGRPCIdentity permanently refuses cleanup once source identity conflicts.
 type awsGRPCIdentity struct {
-	name, account, region, scope, arn string
-	conflict                          bool
+	name, account, region, arn string
+	versions                   map[string][]string
+	conflict                   bool
 }
 
 func (s *awsGRPCIdentity) accept(name, arn string, snapshots []swarm.Secret) bool {
@@ -217,7 +223,8 @@ func (s *awsGRPCIdentity) ownedIDs(snapshots []swarm.Secret) ([]string, error) {
 	seen := map[string]bool{}
 	for _, item := range snapshots {
 		labels := item.Spec.Labels
-		if labels["external_path"] != s.name || labels["cloud-secrets.secret.managed"] != "true" || labels["aws.secretsmanager.account"] != s.account || labels["aws.secretsmanager.region"] != s.region || labels["aws.secretsmanager.partition"] != "aws" || labels["aws.secretsmanager.scope"] != s.scope || labels["aws.secretsmanager.suffix"] != s.arn[len(s.arn)-6:] {
+		_, known := s.versions[labels["external_version_id"]]
+		if !known || labels["external_path"] != s.name || labels["cloud-secrets.secret.managed"] != "true" {
 			s.conflict = true
 			return nil, errors.New("conflicting test Docker secret ownership")
 		}

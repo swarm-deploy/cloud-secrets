@@ -18,21 +18,12 @@ type metricsDecorator struct {
 	metrics  metrics.Provider
 }
 
-type decoratedPolicy struct {
-	*metricsDecorator
-	ReconciliationPolicy
-}
-
 // WithMetrics wraps provider calls with metrics recording.
 func WithMetrics(provider Provider, metrics metrics.Provider) Provider {
-	decorator := &metricsDecorator{
+	return &metricsDecorator{
 		provider: provider,
 		metrics:  metrics,
 	}
-	if policy, ok := provider.(ReconciliationPolicy); ok {
-		return &decoratedPolicy{decorator, policy}
-	}
-	return decorator
 }
 
 func (d *metricsDecorator) Definition() ProviderDefinition {

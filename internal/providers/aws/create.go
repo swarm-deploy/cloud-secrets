@@ -44,12 +44,11 @@ func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretR
 		return contracts.Secret{}, errors.New("AWS CreateSecret returned inconsistent metadata")
 	}
 	id := sourceID{arn: aws.ToString(out.ARN), version: aws.ToString(out.VersionId)}
-	if _, err = p.identityOf(name, id); err != nil {
+	if err = p.validateSource(name, id); err != nil {
 		return contracts.Secret{}, err
 	}
 	p.mu.Lock()
 	p.pending[name] = pendingCreate{sourceID: id, expires: p.now().Add(visibilityWindow)}
-	p.resetObservations(name)
 	p.mu.Unlock()
 	return contracts.Secret{Path: req.Path, FullPath: name, VersionID: id.version, Description: req.Description}, nil
 }

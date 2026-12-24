@@ -1,26 +1,50 @@
 # AWS Secrets Manager
 
-cloud-secrets читает секреты из одного региона AWS и создаёт Docker Secrets в Swarm.
-Для одного набора имён используйте один экземпляр синхронизатора на manager-узле.
+This example syncs secrets under `production/` in `eu-central-1`. If you already
+have a secret named `production/postgres`, it will appear in Swarm as `postgres`.
 
-## Развёртывание
+## IAM permissions
 
-Укажите `AWS_REGION` и проверьте доступность Secrets Manager в этом регионе.
-AWS SDK for Go v2 использует стандартную цепочку учётных данных. При использовании
-IAM Role на EC2 обеспечьте доступ контейнера к IMDS и уберите из примера переменную
-`AWS_SHARED_CREDENTIALS_FILE` и обе секции `secrets`.
+Replace the account ID and region in this policy. Attach it to the IAM role or user
+that cloud-secrets runs as.
 
-Для статических ключей создайте Docker Secret из файла общего формата AWS credentials
-с профилем `default`. Для другого профиля задайте также `AWS_PROFILE`.
-
-```sh
-docker secret create aws-credentials /path/to/credentials
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "secretsmanager:ListSecrets",
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:eu-central-1:123456789012:secret:production/*"
+    }
+  ]
+}
 ```
 
-Сохраните конфигурацию в `docker-compose.yaml` и подставьте версию образа.
+For a customer-managed KMS key, grant `kms:Decrypt` on that key.
+To [create secrets over gRPC](./integrations.md), also grant
+`secretsmanager:CreateSecret` and `secretsmanager:DescribeSecret` on the same secret ARNs.
+
+## Deployment
+
+On a Swarm manager, store a dedicated [AWS credentials file](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html)
+with a `[default]` profile as a Docker secret.
+
+```sh
+docker secret create aws-credentials ./credentials
+```
+
+Save this as `docker-compose.yaml` and replace `<version>` with a
+[cloud-secrets release](https://github.com/swarm-deploy/cloud-secrets/releases).
 
 ```yaml
 version: '3.8'
+
 services:
   cloud-secrets:
     image: swarmdeployorg/cloud-secrets:<version>
@@ -32,133 +56,69 @@ services:
       AWS_SECRET_PREFIX: production/
       AWS_SECRET_OMIT_PREFIX: "true"
       AWS_SHARED_CREDENTIALS_FILE: /run/secrets/aws-credentials
-      CS_SECRET_NAME_FOLDER_DELIMITER: "-"
-      CS_REFRESH_INTERVAL: 5m
-      CS_CLEANUP_ORPHANED: "false"
     secrets:
       - aws-credentials
     deploy:
-      replicas: 1
       placement:
         constraints:
           - node.role == manager
+
 secrets:
   aws-credentials:
     external: true
 ```
 
+On EC2, you can use the instance role if the container can reach the instance
+metadata service. Skip the credentials file and remove `AWS_SHARED_CREDENTIALS_FILE`
+and both `secrets` sections.
+
 ```sh
 docker stack deploy -c docker-compose.yaml cloud-secrets --detach=false
+docker secret ls
 ```
 
-## Имена и область
+## Secret names
 
-`AWS_SECRET_PREFIX` ограничивает чтение и создание одной папкой. Значения
-`production` и `production/` выбирают `production/postgres` и исключают
-`production-other/postgres`. Начальный `/` значим для AWS. Пустой префикс
-выбирает все секреты региона и требует `AWS_SECRET_OMIT_PREFIX=false`.
+`AWS_SECRET_PREFIX=production/` includes subfolders and excludes names such as
+`production-old/postgres`. With no prefix, cloud-secrets lists the whole region.
+Leave `AWS_SECRET_OMIT_PREFIX` unset in that case.
 
-При `AWS_SECRET_OMIT_PREFIX=true` передайте в [Secrets.Create](./integrations.md)
-относительный путь `db/password`. В AWS появится `production/db/password`, а в
-Swarm — `db-password`. При `false` передайте полный путь `production/db/password`,
-который станет `production-db-password`. Для префикса `/production/` полный путь
-начинается с `/`. При формировании Docker-имени cloud-secrets пропускает этот первый
-слеш и заменяет остальные на `CS_SECRET_NAME_FOLDER_DELIMITER` (`-` или `_`).
+| AWS name | Prefix | Omit prefix | Swarm name |
+| --- | --- | --- | --- |
+| `production/db/password` | `production/` | `true` | `db-password` |
+| `production/db/password` | `production/` | `false` | `production-db-password` |
+| `/production/db/password` | `/production/` | `false` | `production-db-password` |
 
-Путь должен состоять из непустых сегментов без `.` и `..`. При удалении префикса
-повторное указание папки в относительном пути отклоняется. Docker-имя содержит от 1
-до 64 латинских букв, цифр или символов `.`, `_`, `-`. Первый и последний символ
-должны быть буквой или цифрой. Имена сравниваются без учёта регистра. При коллизии
-после замены разделителей или извлечения полей синхронизация останавливается
-до записи в Swarm.
+A leading slash matters in AWS. Swarm names drop it and use `-` between folders.
+Set `CS_SECRET_NAME_FOLDER_DELIMITER=_` to use underscores. If two names collide,
+sync stops before writing to Swarm.
 
-## Извлечение JSON
+## Extracting JSON fields
 
-Добавьте в AWS тег `cloud-secrets.extract`. Для `production/postgres` с удалением
-префикса результат зависит от значения тега.
+Suppose `production/postgres` contains `{"username":"app","password":"example","port":5432}`.
+Set the `cloud-secrets.extract` tag on the AWS secret to choose which fields to mount.
 
-| Значение | Docker Secrets |
+| Tag value | Swarm secrets with the example configuration |
 | --- | --- |
-| Тег отсутствует | `postgres` с исходными байтами, в том числе для JSON |
+| No tag | `postgres` containing the entire JSON document |
 | `password` | `postgres-password` |
 | `username password` | `postgres-username`, `postgres-password` |
-| `@all` | Отдельный секрет для каждого поля верхнего уровня |
+| `@all` | `postgres-username`, `postgres-password`, `postgres-port` |
 
-При наличии тега значение должно быть JSON-объектом. Перечисляйте имена через пробел
-или используйте только `@all`. Имя поля начинается и заканчивается латинской буквой
-или цифрой. Внутри допустимы также `.`, `_`, `-`. Строки извлекаются без кавычек,
-числа и логические значения сохраняют JSON-представление. Вложенные объекты и массивы
-остаются единым значением. Пустой тег, повтор имени, отсутствующее выбранное поле,
-`null`, пустая строка и невалидный JSON прерывают синхронизацию до записи и очистки.
+Only top-level fields are extracted. Strings lose their JSON quotes.
+Without the tag, cloud-secrets copies the original text or binary value.
 
-При первом чтении нескольких полей cloud-secrets получает документ один раз.
-Для `@all` первое чтение также определяет имена. Между циклами сохраняются только
-имена полей и идентификаторы источника и версии. При очередном Sync без изменений
-запросов `GetSecretValue` нет. Метрика `get_secret_payload` считает вызовы загрузчиков
-отдельных секретов.
+## Rotation and cleanup
 
-## Ротация и видимость
+By default, cloud-secrets checks `AWSCURRENT` every five minutes and updates services
+that use a rotated secret. If you supply your own `ClientRequestToken`, use a fresh
+token when recreating a secret under the same name.
 
-Синхронизируется версия с меткой `AWSCURRENT`. Появление `AWSPENDING` само по себе
-не меняет Swarm. При переносе `AWSCURRENT` или откате cloud-secrets обновляет все
-выбранные поля и сервисы, которые их используют. На следующем Sync сервисы
-возвращаются к стабильным именам. При изменении только тега создаются новые поля,
-а уже выбранные сохраняют Docker ID. Исключённое поле остаётся в Swarm, пока
-его использует хотя бы один сервис.
+Cleanup is off by default. With `CS_CLEANUP_ORPHANED=true`, a sync removes unused
+managed secrets missing from the current listing. This includes fields removed from
+the tag and secrets scheduled for deletion in AWS. Restoring a secret in AWS lets
+the next sync recreate it once it is visible.
 
-AWS может задержать изменения в `ListSecrets` на пять минут. После успешного
-`Secrets.Create` вызовите `Controller.Sync`. Если AWS ещё не показывает объект,
-повторите только Sync. При несовпадении версии между списком и чтением Sync
-завершается ошибкой до записи. Следующий цикл заново проверяет текущую версию.
-
-## Очистка
-
-По умолчанию `CS_CLEANUP_ORPHANED=false`. При включении cloud-secrets проверяет
-владельца каждой физической версии, включая временные, и ссылки сервисов.
-Для удаления нужны два полных цикла с подтверждением отсутствия источника
-или исключения поля, разделённые минимум пятью минутами. При перезапуске
-подтверждения собираются заново. При плановом удалении AWS, восстановлении,
-смене ARN, противоречивых данных или ошибке API синхронизатор сохраняет секрет.
-
-## IAM
-
-Фильтр имени ограничивает выборку приложения. Для ограничения доступа настройте
-IAM отдельно. Используйте ARN ресурсов нужной папки для действий над отдельными
-секретами. Доступ `secretsmanager:ListSecrets` требует ресурса `*`.
-
-| Назначение | Действия |
-| --- | --- |
-| Синхронизация | `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue` |
-| Проверка кандидатов на очистку | `secretsmanager:DescribeSecret` и доступ к STS для `GetCallerIdentity`. Последний вызов не требует разрешения IAM |
-| Создание через gRPC | `secretsmanager:CreateSecret`, `secretsmanager:DescribeSecret` для проверки видимости |
-| Пользовательский ключ KMS | `kms:Decrypt` для чтения. При создании с таким ключом также нужен `kms:GenerateDataKey` |
-| Только тестовый аккаунт | Дополнительно `secretsmanager:TagResource`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecretVersionStage`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
-
-Штатному провайдеру достаточно прав чтения и выбранных дополнительных операций.
-Он не изменяет версии AWS и не удаляет объекты из AWS.
-
-## Проверка
-
-`make test` и `make e2e` запускаются без доступа к AWS. Для явного AWS-прогона
-используйте отдельный тестовый аккаунт и одноузловой Swarm. Настройте
-`AWS_SHARED_CREDENTIALS_FILE` с профилем `cloud-secrets-e2e` и одноимённым тестовым
-принципалом. Укажите файл с ожидаемым ID аккаунта в `CS_AWS_E2E_ACCOUNT_FILE`,
-сокет тестового Docker в `DOCKER_HOST` и ID manager-узла в `CS_AWS_E2E_SWARM_NODE`.
-В `CS_AWS_E2E_ARN_LEDGER` передайте путь к новому приватному файлу вне репозитория
-для независимой проверки удаления по исходным ARN. Рядом тест создаст файл с суффиксом
-`.names` для учёта имён при прерванном Create. Тест использует регион `eu-north-1` и уникальный префикс `cloud-secrets-e2e/<run-id>/`.
-
-```sh
-AWS_PROFILE=cloud-secrets-e2e CS_AWS_E2E=1 CS_AWS_E2E_ARN_LEDGER=/private/path/new-ledger go test -timeout=40m -count=1 -v -run '^TestAWSLive$' ./e2e
-```
-
-Тест создаёт только синтетические данные. По завершении каждого сценария он
-безвозвратно удаляет созданные объекты по исходному ARN, проверяет их отсутствие
-и удаляет тестовые ресурсы Swarm.
-
-[Настройка SDK](https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-gosdk.html) ·
-[ListSecrets](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_ListSecrets.html) ·
-[GetSecretValue](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html) ·
-[DescribeSecret](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DescribeSecret.html) ·
-[CreateSecret](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_CreateSecret.html) ·
-[GetCallerIdentity](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html)
+[Amazon may take up to five minutes to list recent changes](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_ListSecrets.html).
+Disable cleanup before changing the account, region or prefix if you want to keep
+unused secrets from the previous configuration.

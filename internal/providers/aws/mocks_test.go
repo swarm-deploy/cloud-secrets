@@ -14,7 +14,6 @@ import (
 	reflect "reflect"
 
 	secretsmanager "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	sts "github.com/aws/aws-sdk-go-v2/service/sts"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -120,48 +119,4 @@ func (mr *MockClientMockRecorder) ListSecrets(arg0, arg1 any, arg2 ...any) *gomo
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{arg0, arg1}, arg2...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSecrets", reflect.TypeOf((*MockClient)(nil).ListSecrets), varargs...)
-}
-
-// MockIdentityClient is a mock of IdentityClient interface.
-type MockIdentityClient struct {
-	ctrl     *gomock.Controller
-	recorder *MockIdentityClientMockRecorder
-	isgomock struct{}
-}
-
-// MockIdentityClientMockRecorder is the mock recorder for MockIdentityClient.
-type MockIdentityClientMockRecorder struct {
-	mock *MockIdentityClient
-}
-
-// NewMockIdentityClient creates a new mock instance.
-func NewMockIdentityClient(ctrl *gomock.Controller) *MockIdentityClient {
-	mock := &MockIdentityClient{ctrl: ctrl}
-	mock.recorder = &MockIdentityClientMockRecorder{mock}
-	return mock
-}
-
-// EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockIdentityClient) EXPECT() *MockIdentityClientMockRecorder {
-	return m.recorder
-}
-
-// GetCallerIdentity mocks base method.
-func (m *MockIdentityClient) GetCallerIdentity(arg0 context.Context, arg1 *sts.GetCallerIdentityInput, arg2 ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
-	m.ctrl.T.Helper()
-	varargs := []any{arg0, arg1}
-	for _, a := range arg2 {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "GetCallerIdentity", varargs...)
-	ret0, _ := ret[0].(*sts.GetCallerIdentityOutput)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetCallerIdentity indicates an expected call of GetCallerIdentity.
-func (mr *MockIdentityClientMockRecorder) GetCallerIdentity(arg0, arg1 any, arg2 ...any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{arg0, arg1}, arg2...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCallerIdentity", reflect.TypeOf((*MockIdentityClient)(nil).GetCallerIdentity), varargs...)
 }

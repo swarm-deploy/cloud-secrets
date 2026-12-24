@@ -4,8 +4,6 @@ package contracts
 import (
 	"context"
 	"errors"
-
-	"github.com/swarm-deploy/cloud-secrets/internal/engine"
 )
 
 var (
@@ -26,16 +24,6 @@ type Provider interface {
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
 }
 
-// ReconciliationPolicy is optional for providers with additional ownership checks.
-type ReconciliationPolicy interface {
-	// ValidateExisting checks ownership of every physical version before rotation.
-	ValidateExisting(secret Secret, existing *engine.ExistingSecret) error
-	// SameSource distinguishes an object from a replacement with the same version ID.
-	SameSource(secret Secret, version engine.ExistingSecretVersion) bool
-	// FilterOrphans returns the subset of unused groups safe to remove.
-	FilterOrphans(ctx context.Context, candidates []*engine.ExistingSecret) ([]*engine.ExistingSecret, error)
-}
-
 type CreateSecretRequest struct {
 	// Path is the provider-relative path within the synchronization scope.
 	Path string
@@ -52,8 +40,6 @@ type Secret struct {
 	GetPayload func(ctx context.Context) ([]byte, error) `json:"-"`
 	// VersionID is the latest external version identifier.
 	VersionID string
-	// DockerPath overrides the logical path when a provider name has a leading slash.
-	DockerPath string `json:"-"`
 	// Path is the provider path within the synchronization scope.
 	Path string
 	// FullPath is the full secret path in external storage.
@@ -64,14 +50,6 @@ type Secret struct {
 	Labels map[string]string
 	// WebURL points to the secret in the provider management UI and is populated only on creation.
 	WebURL string
-}
-
-// LogicalPath returns the path to project onto the configured Docker delimiter.
-func (s Secret) LogicalPath() string {
-	if s.DockerPath != "" {
-		return s.DockerPath
-	}
-	return s.Path
 }
 
 type ProviderDefinition struct {
