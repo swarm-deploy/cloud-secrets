@@ -29,6 +29,16 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	pending := maps.Clone(p.pending)
 	p.mu.Unlock()
 
+	// A partial page or a failed expansion may have revealed a restored source.
+	// An unsuccessful list must never carry an earlier absence into the next cycle.
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.listed == nil {
+			clear(p.observations)
+		}
+	}()
+
 	sources, err := p.list(ctx)
 	if err != nil {
 		return nil, err
@@ -37,14 +47,20 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	if err != nil {
 		return nil, err
 	}
-	secrets, fields, err := p.expand(ctx, sources, confirmed)
+	secrets, fields, err := p.expand(ctx, sources, pending, confirmed)
 	if err != nil {
 		return nil, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.fields = fields
-	p.listed = sources
+	p.listed = make(map[string]listedSource, len(sources))
+	for name, src := range sources {
+		p.listed[name] = listedSource{sourceID: src.sourceID, selection: src.selection}
+		if created, ok := confirmed[name]; ok && created.readVersion == src.version && p.pending[name] == created {
+			delete(p.pending, name)
+		}
+	}
 	for key, previous := range p.observations {
 		src, present := sources[key.name]
 		if present && (previous.missing || src.sourceID != previous.sourceID || src.selection.includes(key.field)) {
@@ -119,7 +135,8 @@ func (p *Provider) includeCreated(
 	confirmed := make(map[string]pendingCreate)
 	for name, created := range pending {
 		listed, found := sources[name]
-		if found && listed.sourceID == created.sourceID {
+		if found && listed.arn == created.arn &&
+			(listed.version == created.version || listed.version == created.readVersion) {
 			confirmed[name] = created
 			continue
 		}
@@ -134,7 +151,7 @@ func (p *Provider) includeCreated(
 		if err != nil {
 			return nil, fmt.Errorf("confirm AWS creation, retry Sync: %w", err)
 		}
-		if found && listed.arn == src.arn && listed.version != src.version && src.version == created.version {
+		if found && listed.arn == src.arn && listed.version != src.version {
 			return nil, errors.New("conflicting AWS versions after creation, retry Sync")
 		}
 		if found && listed.sourceID == src.sourceID {
@@ -167,13 +184,14 @@ func (p *Provider) described(out *secretsmanager.DescribeSecretOutput) (source, 
 }
 
 func (p *Provider) expand(
-	ctx context.Context, sources map[string]source, confirmed map[string]pendingCreate,
+	ctx context.Context, sources map[string]source, pending, confirmed map[string]pendingCreate,
 ) (map[string]contracts.Secret, map[sourceID][]string, error) {
 	secrets := make(map[string]contracts.Secret)
 	names := make(map[string]bool)
 	fields := make(map[sourceID][]string)
 	for name, src := range sources {
-		doc := p.newDocument(src, confirmed[name])
+		_, listed := confirmed[name]
+		doc := p.newDocument(src, pending[name], listed)
 		keys := src.selection.fields
 		if src.selection.all {
 			var err error
@@ -204,15 +222,22 @@ func (p *Provider) expand(
 	return secrets, fields, nil
 }
 
-func (p *Provider) newDocument(src source, created pendingCreate) *document {
+func (p *Provider) newDocument(src source, created pendingCreate, listed bool) *document {
 	doc := &document{client: p.client, source: src}
 	if created.arn != "" {
 		doc.confirm = func() {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			if p.pending[src.name] == created {
-				delete(p.pending, src.name)
+			current := p.pending[src.name]
+			if current.sourceID != created.sourceID || current.expires != created.expires {
+				return
 			}
+			if listed {
+				delete(p.pending, src.name)
+				return
+			}
+			current.readVersion = src.version
+			p.pending[src.name] = current
 		}
 	}
 	return doc

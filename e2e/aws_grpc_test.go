@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/swarm"
 	dock "github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 	"github.com/swarm-deploy/cloud-secrets/internal/api"
@@ -49,48 +51,110 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 	secrets := grpcapi.NewSecretsClient(conn)
 	controller := grpcapi.NewControllerClient(conn)
 	value := []byte("synthetic-grpc-value")
+	var arn string
+	created := false
+	recorded := false
+	snapshots := []swarm.Secret{}
+	resolve := func(resolveCtx context.Context) error {
+		if arn != "" {
+			return nil
+		}
+		deadline := time.Now().Add(60 * time.Second)
+		for time.Now().Before(deadline) {
+			described, describeErr := client.DescribeSecret(resolveCtx, &secretsmanager.DescribeSecretInput{SecretId: sdkaws.String(name)})
+			if describeErr == nil {
+				candidate := sdkaws.ToString(described.ARN)
+				if sdkaws.ToString(described.Name) != name || !awsOwnedARN(candidate, account, region, name) {
+					return errors.New("unconfirmed test resource ownership")
+				}
+				arn = candidate
+				return nil
+			}
+			select {
+			case <-resolveCtx.Done():
+				return resolveCtx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		return errors.New("test resource ARN could not be resolved")
+	}
+	captureSnapshot := func() {
+		captureCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		listed, listErr := docker.SecretList(captureCtx, dock.SecretListOptions{})
+		require.NoError(t, listErr, "capture Docker IDs after gRPC Sync")
+		for _, item := range listed.Items {
+			if item.Spec.Labels["logical_path"] == logical {
+				snapshots = append(snapshots, item)
+			}
+		}
+	}
+	t.Cleanup(func() {
+		if !created {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		if err := resolve(cleanupCtx); err != nil {
+			t.Errorf("could not resolve created test resource %s for cleanup", name)
+			return
+		}
+		if !recorded {
+			recordAWSARN(t, arn)
+			recorded = true
+		}
+		ids := []string{}
+		seen := map[string]bool{}
+		for _, item := range snapshots {
+			labels := item.Spec.Labels
+			if labels["external_path"] != name || labels["cloud-secrets.secret.managed"] != "true" || labels["aws.secretsmanager.account"] != account || labels["aws.secretsmanager.region"] != region || labels["aws.secretsmanager.partition"] != "aws" || labels["aws.secretsmanager.scope"] != scope || labels["aws.secretsmanager.suffix"] != arn[len(arn)-6:] {
+				t.Error("conflicting test Docker secret ownership")
+				continue
+			}
+			if !seen[item.ID] {
+				ids = append(ids, item.ID)
+				seen[item.ID] = true
+			}
+		}
+		cleanupAWSSwarmSecrets(t, docker, ids)
+		cleanupAWSSecret(t, client, arn, account, region, name)
+	})
+	recordAWSName(t, name)
 	response, err := secrets.Create(ctx, &grpcapi.CreateSecretRequest{Path: logical, Value: value, Description: "e2e"})
 	if err != nil {
 		t.Fatal("gRPC Create failed")
 	}
-	// Resolve only the unique name created above; cleanup is registered immediately.
-	var arn string
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
-		described, describeErr := client.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: sdkaws.String(name)})
-		if describeErr == nil {
-			arn = sdkaws.ToString(described.ARN)
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("created resource ARN could not be resolved")
-		case <-time.After(time.Second):
-		}
-	}
-	if arn == "" {
-		t.Fatalf("created test resource %s ARN could not be resolved", name)
-	}
-	t.Cleanup(func() { cleanupAWSSecret(t, client, arn, account, region, name) })
-	recordAWSARN(t, arn)
-	require.True(t, awsOwnedARN(arn, account, region, name), "created resource identity mismatch")
-	require.Equal(t, logical, response.GetPath())
-	var ids []string
-	t.Cleanup(func() { cleanupAWSScope(t, docker, name, logical, ids) })
+	created = true
 	_, firstErr := controller.Sync(ctx, &grpcapi.SyncRequest{})
 	t.Logf("first gRPC Sync status: %s", status.Code(firstErr))
-	deadline = time.Now().Add(6 * time.Minute)
-	for {
-		listed, listErr := docker.SecretList(ctx, dock.SecretListOptions{})
-		if listErr == nil {
-			for _, item := range listed.Items {
-				if item.Spec.Name == logical && item.Spec.Labels["external_path"] == name {
-					ids = []string{item.ID}
-				}
+	captureSnapshot()
+	if firstErr == nil {
+		found := false
+		for _, item := range snapshots {
+			if item.Spec.Name == logical && item.Spec.Labels["external_path"] == name {
+				found = true
 			}
 		}
-		require.NoError(t, listErr)
-		if len(ids) == 1 {
+		require.True(t, found, "first successful Sync did not create Docker secret")
+	}
+	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 70*time.Second)
+	resolveErr := resolve(resolveCtx)
+	resolveCancel()
+	if resolveErr != nil {
+		t.Fatal("created resource ARN could not be resolved")
+	}
+	recordAWSARN(t, arn)
+	recorded = true
+	require.Equal(t, logical, response.GetPath())
+	deadline := time.Now().Add(6 * time.Minute)
+	var secretID string
+	for {
+		for _, item := range snapshots {
+			if item.Spec.Name == logical && item.Spec.Labels["external_path"] == name && item.Spec.Labels["aws.secretsmanager.suffix"] == arn[len(arn)-6:] {
+				secretID = item.ID
+			}
+		}
+		if secretID != "" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -102,8 +166,9 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 		case <-time.After(2 * time.Second):
 		}
 		_, _ = controller.Sync(ctx, &grpcapi.SyncRequest{})
+		captureSnapshot()
 	}
-	_, _ = awsCheckService(t, ctx, docker, logical, ids[0], value)
+	_, _ = awsCheckService(t, ctx, docker, logical, secretID, value)
 	_, err = secrets.Create(ctx, &grpcapi.CreateSecretRequest{Path: logical, Value: []byte("synthetic-overwrite")})
 	require.Equal(t, codes.AlreadyExists, status.Code(err), "duplicate Create must not overwrite")
 	current, err := client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: sdkaws.String(arn), VersionStage: sdkaws.String("AWSCURRENT")})

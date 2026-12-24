@@ -18,7 +18,8 @@ func (c Config) logicalName(name string) (string, error) {
 	}
 	if c.SecretOmitPrefix {
 		name = strings.TrimPrefix(name, prefix)
-		if strings.HasPrefix(name, strings.TrimPrefix(prefix, "/")) {
+		relative := strings.TrimPrefix(prefix, "/")
+		if relative != "" && strings.HasPrefix(name, relative) {
 			return "", errors.New("ambiguous repeated AWS prefix")
 		}
 	}

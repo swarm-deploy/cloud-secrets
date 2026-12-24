@@ -14,6 +14,7 @@ type syncPayload struct {
 
 	services        []swarm.Service
 	swarmSecretsMap map[string]*engine.ExistingSecret
+	reservedNames   map[string]struct{}
 	externalSecrets map[string]contracts.Secret
 
 	pendingServiceUpdates     map[string]*ServiceTask

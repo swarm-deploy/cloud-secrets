@@ -13,6 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	engine "github.com/swarm-deploy/cloud-secrets/internal/engine"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -82,4 +83,71 @@ func (m *MockProvider) ListSecrets(ctx context.Context) (map[string]Secret, erro
 func (mr *MockProviderMockRecorder) ListSecrets(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSecrets", reflect.TypeOf((*MockProvider)(nil).ListSecrets), ctx)
+}
+
+// MockReconciliationPolicy is a mock of ReconciliationPolicy interface.
+type MockReconciliationPolicy struct {
+	ctrl     *gomock.Controller
+	recorder *MockReconciliationPolicyMockRecorder
+	isgomock struct{}
+}
+
+// MockReconciliationPolicyMockRecorder is the mock recorder for MockReconciliationPolicy.
+type MockReconciliationPolicyMockRecorder struct {
+	mock *MockReconciliationPolicy
+}
+
+// NewMockReconciliationPolicy creates a new mock instance.
+func NewMockReconciliationPolicy(ctrl *gomock.Controller) *MockReconciliationPolicy {
+	mock := &MockReconciliationPolicy{ctrl: ctrl}
+	mock.recorder = &MockReconciliationPolicyMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockReconciliationPolicy) EXPECT() *MockReconciliationPolicyMockRecorder {
+	return m.recorder
+}
+
+// FilterOrphans mocks base method.
+func (m *MockReconciliationPolicy) FilterOrphans(ctx context.Context, candidates []*engine.ExistingSecret) ([]*engine.ExistingSecret, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FilterOrphans", ctx, candidates)
+	ret0, _ := ret[0].([]*engine.ExistingSecret)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FilterOrphans indicates an expected call of FilterOrphans.
+func (mr *MockReconciliationPolicyMockRecorder) FilterOrphans(ctx, candidates any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FilterOrphans", reflect.TypeOf((*MockReconciliationPolicy)(nil).FilterOrphans), ctx, candidates)
+}
+
+// SameSource mocks base method.
+func (m *MockReconciliationPolicy) SameSource(secret Secret, version engine.ExistingSecretVersion) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SameSource", secret, version)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// SameSource indicates an expected call of SameSource.
+func (mr *MockReconciliationPolicyMockRecorder) SameSource(secret, version any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SameSource", reflect.TypeOf((*MockReconciliationPolicy)(nil).SameSource), secret, version)
+}
+
+// ValidateExisting mocks base method.
+func (m *MockReconciliationPolicy) ValidateExisting(secret Secret, existing *engine.ExistingSecret) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ValidateExisting", secret, existing)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ValidateExisting indicates an expected call of ValidateExisting.
+func (mr *MockReconciliationPolicyMockRecorder) ValidateExisting(secret, existing any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ValidateExisting", reflect.TypeOf((*MockReconciliationPolicy)(nil).ValidateExisting), secret, existing)
 }

@@ -71,6 +71,7 @@ func TestCreateAndListPaths(t *testing.T) {
 		{"relative", "production/", "db/password", "production/db/password", "db_password", true, []byte("hello\n")},
 		{"full", "production", "production/db", "production/db", "production_db", false, []byte{0xff, 0}},
 		{"leading slash", "/production/", "/production/db", "/production/db", "production_db", false, []byte("hello")},
+		{"omit root slash", "/", "db", "/db", "db", true, []byte("hello")},
 		{"omit leading slash", "/production/", "db", "/production/db", "db", true, []byte("hello")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

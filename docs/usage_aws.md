@@ -145,7 +145,8 @@ IAM отдельно. Используйте ARN ресурсов нужной �
 принципалом. Укажите файл с ожидаемым ID аккаунта в `CS_AWS_E2E_ACCOUNT_FILE`,
 сокет тестового Docker в `DOCKER_HOST` и ID manager-узла в `CS_AWS_E2E_SWARM_NODE`.
 В `CS_AWS_E2E_ARN_LEDGER` передайте путь к новому приватному файлу вне репозитория
-для независимой проверки удаления по исходным ARN. Тест использует регион `eu-north-1` и уникальный префикс `cloud-secrets-e2e/<run-id>/`.
+для независимой проверки удаления по исходным ARN. Рядом тест создаст файл с суффиксом
+`.names` для учёта имён при прерванном Create. Тест использует регион `eu-north-1` и уникальный префикс `cloud-secrets-e2e/<run-id>/`.
 
 ```sh
 AWS_PROFILE=cloud-secrets-e2e CS_AWS_E2E=1 CS_AWS_E2E_ARN_LEDGER=/private/path/new-ledger go test -timeout=40m -count=1 -v -run '^TestAWSLive$' ./e2e

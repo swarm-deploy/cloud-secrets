@@ -25,7 +25,14 @@ type sourceID struct {
 
 type pendingCreate struct {
 	sourceID
-	expires time.Time
+	expires     time.Time
+	readVersion string
+}
+
+// Only identity and selection are needed to verify orphan candidates.
+type listedSource struct {
+	sourceID
+	selection
 }
 
 // Provider reads metadata on each list. Only metadata survives across lists.
@@ -40,7 +47,7 @@ type Provider struct {
 	pending      map[string]pendingCreate
 	fields       map[sourceID][]string
 	observations map[orphanKey]observation
-	listed       map[string]source
+	listed       map[string]listedSource
 }
 
 // NewProvider uses the standard AWS SDK credential chain.

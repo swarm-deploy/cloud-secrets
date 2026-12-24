@@ -86,10 +86,16 @@ func TestPendingCreate(t *testing.T) {
 			}, nil)
 			list, err = p.ListSecrets(t.Context())
 			require.NoError(t, err)
-			client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(entry, "synthetic"), nil)
-			_, err = list["postgres"].GetPayload(t.Context())
-			require.NoError(t, err)
-			assert.Empty(t, p.pending)
+			if scenario == "missing" || scenario == "stale ARN" {
+				// An already synchronized parent needs no second payload read.
+				assert.Empty(t, p.pending)
+			} else {
+				require.Len(t, p.pending, 1)
+				client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(entry, "synthetic"), nil)
+				_, err = list["postgres"].GetPayload(t.Context())
+				require.NoError(t, err)
+				assert.Empty(t, p.pending)
+			}
 		})
 	}
 }
@@ -169,4 +175,24 @@ func TestInvalidJSONStopsSyncBeforeWrites(t *testing.T) {
 	result, err := s.Sync(t.Context())
 	require.Error(t, err)
 	assert.Zero(t, result)
+}
+
+func TestPendingDoesNotOverwriteConflictingCurrentVersion(t *testing.T) {
+	t.Parallel()
+	p, client, _ := testProvider(t, time.Now)
+	entry := testEntry(testName, "")
+	createPending(t, p, client, entry)
+	listed := entry
+	listed.SecretVersionsToStages = map[string][]string{"31234567890123456789012345678901": {current}}
+	described := testDescribe(entry)
+	described.VersionIdsToStages = map[string][]string{"21234567890123456789012345678901": {current}}
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+		SecretList: []types.SecretListEntry{listed},
+	}, nil)
+	client.EXPECT().DescribeSecret(gomock.Any(), &secretsmanager.DescribeSecretInput{SecretId: entry.ARN}).
+		Return(described, nil)
+	list, err := p.ListSecrets(t.Context())
+	require.ErrorContains(t, err, "retry Sync")
+	assert.Nil(t, list)
+	assert.Len(t, p.pending, 1)
 }

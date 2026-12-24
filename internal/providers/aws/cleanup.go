@@ -85,7 +85,7 @@ func (p *Provider) ownedCandidates(
 
 func (p *Provider) planCleanup(
 	ctx context.Context, owned map[orphanKey]*engine.ExistingSecret,
-	listed map[string]source, previous map[orphanKey]observation,
+	listed map[string]listedSource, previous map[orphanKey]observation,
 ) (map[orphanKey]observation, []*engine.ExistingSecret, error) {
 	account, err := p.account(ctx)
 	if err != nil {
@@ -126,7 +126,9 @@ func (p *Provider) account(ctx context.Context) (string, error) {
 	return *out.Account, nil
 }
 
-func (p *Provider) checkOrphan(ctx context.Context, key orphanKey, listed map[string]source) (observation, error) {
+func (p *Provider) checkOrphan(
+	ctx context.Context, key orphanKey, listed map[string]listedSource,
+) (observation, error) {
 	out, err := p.describe(ctx, key.name)
 	src, found := listed[key.name]
 	if errors.Is(err, errMissingSource) {
@@ -146,11 +148,11 @@ func (p *Provider) checkOrphan(ctx context.Context, key orphanKey, listed map[st
 	if err != nil {
 		return observation{}, err
 	}
-	if !found || src.sourceID != live.sourceID || src.selection.all != live.selection.all ||
-		(!live.selection.all && !slices.Equal(src.selection.fields, live.selection.fields)) {
+	if !found || src.sourceID != live.sourceID || src.all != live.selection.all ||
+		(!live.selection.all && !slices.Equal(src.fields, live.selection.fields)) {
 		return observation{}, errors.New("AWS ListSecrets and DescribeSecret disagree on version or extraction")
 	}
-	if src.selection.includes(key.field) {
+	if src.includes(key.field) {
 		return observation{}, nil
 	}
 	return observation{sourceID: src.sourceID, since: p.now()}, nil

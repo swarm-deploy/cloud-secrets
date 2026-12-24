@@ -41,8 +41,13 @@ func TestAWSLive(t *testing.T) {
 	ledger, ledgerErr := os.OpenFile(ledgerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	require.NoError(t, ledgerErr, "create private ARN ledger")
 	require.NoError(t, ledger.Close())
+	namesLedger, namesErr := os.OpenFile(ledgerPath+".names", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	require.NoError(t, namesErr, "create private name ledger")
+	require.NoError(t, namesLedger.Close())
 	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_SECRETS_MANAGER", "AWS_ENDPOINT_URL_STS"} {
-		require.Empty(t, os.Getenv(key), "credential or endpoint override is not allowed: %s", key)
+		if os.Getenv(key) != "" {
+			t.Fatalf("credential or endpoint override is not allowed: %s", key)
+		}
 	}
 	accountBytes, err := os.ReadFile(os.Getenv("CS_AWS_E2E_ACCOUNT_FILE"))
 	require.NoError(t, err, "read pinned test account")
@@ -99,7 +104,6 @@ func TestAWSLive(t *testing.T) {
 			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_e2e"})
 			synchronizer := syncer.NewSynchronizer(engine.NewDockerClient(docker, group.Docker), provider, group.Secrets, false, secretname.FolderDelimiterDash)
 			var ids []string
-			t.Cleanup(func() { cleanupAWSScope(t, docker, name, logical, ids) })
 			in := &secretsmanager.CreateSecretInput{Name: sdkaws.String(name)}
 			if tc.binary {
 				in.SecretBinary = tc.value
@@ -109,6 +113,7 @@ func TestAWSLive(t *testing.T) {
 			if tc.tag != "" {
 				in.Tags = []types.Tag{{Key: sdkaws.String("cloud-secrets.extract"), Value: sdkaws.String(tc.tag)}}
 			}
+			recordAWSName(t, name)
 			created, createErr := client.CreateSecret(ctx, in)
 			if createErr != nil {
 				t.Fatal("create synthetic secret failed")
@@ -117,6 +122,8 @@ func TestAWSLive(t *testing.T) {
 			t.Cleanup(func() { cleanupAWSSecret(t, client, arn, account, cfg.Region, name) })
 			recordAWSARN(t, arn)
 			require.True(t, awsOwnedARN(arn, account, cfg.Region, name), "created resource identity mismatch")
+			t.Cleanup(func() { cleanupAWSSwarmSecrets(t, docker, ids) })
+			capture := awsCapture(t, docker, account, cfg.Region, scope, name, logical, arn, &ids)
 			deadline := time.Now().Add(6 * time.Minute)
 			for {
 				values, listErr := provider.ListSecrets(ctx)
@@ -128,13 +135,13 @@ func TestAWSLive(t *testing.T) {
 				}
 				if ready {
 					_, syncErr := synchronizer.Sync(ctx)
+					capture(ctx)
 					listed, listDockerErr := docker.SecretList(ctx, dock.SecretListOptions{})
 					matched := map[string]string{}
 					if listDockerErr == nil {
 						for _, item := range listed.Items {
 							for suffix := range tc.expected {
 								if item.Spec.Name == logical+suffix && item.Spec.Labels["external_path"] == name {
-									ids = append(ids, item.ID)
 									matched[suffix] = item.ID
 								}
 							}
@@ -149,6 +156,7 @@ func TestAWSLive(t *testing.T) {
 						services[suffix], tasksBefore[suffix] = awsCheckService(t, ctx, docker, logical+suffix, matched[suffix], value)
 					}
 					_, syncErr = synchronizer.Sync(ctx)
+					capture(ctx)
 					require.NoError(t, syncErr)
 					listed, listDockerErr = docker.SecretList(ctx, dock.SecretListOptions{})
 					require.NoError(t, listDockerErr)
@@ -166,7 +174,7 @@ func TestAWSLive(t *testing.T) {
 						require.Equal(t, tasksBefore[suffix], tasks.Items[0].ID, "unchanged sync replaced task")
 					}
 					if tc.name == "selected" {
-						awsRotationRecovery(t, ctx, client, docker, provider, synchronizer, scope, name, logical, arn, sdkaws.ToString(created.VersionId), matched, services)
+						awsRotationRecovery(t, ctx, client, docker, provider, synchronizer, scope, name, logical, arn, sdkaws.ToString(created.VersionId), matched, services, capture)
 					}
 					return
 				}
@@ -279,31 +287,6 @@ func awsCheckService(t *testing.T, ctx context.Context, docker *dock.Client, nam
 	return id, tasks.Items[0].ID
 }
 
-func cleanupAWSScope(t *testing.T, client *dock.Client, name, logical string, ids []string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	listed, err := client.SecretList(ctx, dock.SecretListOptions{})
-	if err != nil {
-		t.Error("could not enumerate test Docker resources for cleanup")
-		return
-	}
-	seen := map[string]bool{}
-	for _, id := range ids {
-		seen[id] = true
-	}
-	for _, item := range listed.Items {
-		if strings.HasPrefix(item.Spec.Name, logical) && item.Spec.Labels["external_path"] == name && item.Spec.Labels["cloud-secrets.secret.managed"] == "true" {
-			seen[item.ID] = true
-		}
-	}
-	ids = ids[:0]
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	cleanupAWSSwarmSecrets(t, client, ids)
-}
-
 // recordAWSARN keeps the original exact identifier for independent post-run verification.
 func recordAWSARN(t *testing.T, arn string) {
 	t.Helper()
@@ -315,5 +298,49 @@ func recordAWSARN(t *testing.T, arn string) {
 	closeErr := ledger.Close()
 	if writeErr != nil || closeErr != nil {
 		t.Fatal("could not record test resource identifier")
+	}
+}
+
+// awsCapture records actual Docker IDs immediately after each Sync, including staged versions.
+func awsCapture(t *testing.T, client *dock.Client, account, region, scope, source, logical, arn string, ids *[]string) func(context.Context) {
+	t.Helper()
+	allowed := map[string]bool{logical: true, logical + "-username": true, logical + "-password": true, logical + "-extra": true, logical + "-count": true}
+	suffix := arn[len(arn)-6:]
+	return func(_ context.Context) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		listed, err := client.SecretList(ctx, dock.SecretListOptions{})
+		require.NoError(t, err, "capture Docker IDs after Sync")
+		seen := map[string]bool{}
+		for _, id := range *ids {
+			seen[id] = true
+		}
+		for _, item := range listed.Items {
+			labels := item.Spec.Labels
+			if !allowed[labels["logical_path"]] {
+				continue
+			}
+			if labels["external_path"] != source || labels["cloud-secrets.secret.managed"] != "true" || labels["aws.secretsmanager.account"] != account || labels["aws.secretsmanager.region"] != region || labels["aws.secretsmanager.partition"] != "aws" || labels["aws.secretsmanager.scope"] != scope || labels["aws.secretsmanager.suffix"] != suffix {
+				t.Fatal("conflicting test Docker secret ownership")
+			}
+			if !seen[item.ID] {
+				*ids = append(*ids, item.ID)
+				seen[item.ID] = true
+			}
+		}
+	}
+}
+
+// recordAWSName preserves an intent record if a process dies before it receives an ARN.
+func recordAWSName(t *testing.T, name string) {
+	t.Helper()
+	ledger, err := os.OpenFile(os.Getenv("CS_AWS_E2E_ARN_LEDGER")+".names", os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal("could not open private name ledger")
+	}
+	_, writeErr := ledger.WriteString(name + "\n")
+	closeErr := ledger.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatal("could not record test resource name")
 	}
 }

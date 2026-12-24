@@ -226,3 +226,48 @@ func TestProtectForeignVersions(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedListResetsAbsence(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"second page", "missing current", "failed expansion"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			now := time.Unix(100, 0)
+			p, client, identity := testProvider(t, func() time.Time { return now })
+			entry := testEntry(testName, "")
+			candidate := testExisting(t, p, entry, "")
+			checkAbsent := func() {
+				t.Helper()
+				client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{}, nil)
+				_, err := p.ListSecrets(t.Context())
+				require.NoError(t, err)
+				expectAccount(identity, testAccount)
+				expectMissing(client, entry)
+				approved, err := p.FilterOrphans(t.Context(), []*engine.ExistingSecret{candidate})
+				require.NoError(t, err)
+				require.Empty(t, approved)
+			}
+			checkAbsent()
+			now = now.Add(time.Minute)
+			restored := testEntry(testName, "")
+			page := &secretsmanager.ListSecretsOutput{SecretList: []types.SecretListEntry{restored}}
+			switch scenario {
+			case "second page":
+				page.NextToken = sdk.String("next")
+				client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(page, nil)
+				client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(nil, errors.New("page failed"))
+			case "missing current":
+				page.SecretList[0].SecretVersionsToStages = nil
+				client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(page, nil)
+			case "failed expansion":
+				page.SecretList = append(page.SecretList, testEntry("production/postgres-password", ""))
+				page.SecretList[0] = testEntry(testName, "password")
+				client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(page, nil)
+			}
+			_, err := p.ListSecrets(t.Context())
+			require.Error(t, err)
+			now = now.Add(visibilityWindow)
+			checkAbsent()
+		})
+	}
+}

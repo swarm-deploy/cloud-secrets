@@ -66,7 +66,8 @@ Set `AWS_SHARED_CREDENTIALS_FILE` to the credentials file and `CS_AWS_E2E_ACCOUN
 to a file containing the expected account ID. Set `DOCKER_HOST` to the isolated manager
 and `CS_AWS_E2E_SWARM_NODE` to its node ID. The test checks the account and Swarm identity
 before writing. Set `CS_AWS_E2E_ARN_LEDGER` to a new private file outside the repository
-for independent cleanup verification. Use the [AWS permissions and cleanup instructions](./docs/usage_aws.md).
+for independent cleanup verification. The test also creates a private companion file
+with the suffix `.names` for interrupted creates. Use the [AWS permissions and cleanup instructions](./docs/usage_aws.md).
 
 ```bash
 AWS_PROFILE=cloud-secrets-e2e CS_AWS_E2E=1 CS_AWS_E2E_ARN_LEDGER=/private/path/new-ledger go test -timeout=40m -count=1 -v -run '^TestAWSLive$' ./e2e
