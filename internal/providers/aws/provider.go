@@ -3,13 +3,11 @@ package aws
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-	"github.com/aws/smithy-go"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
@@ -38,7 +36,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	}
 	sdk, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
 	if err != nil {
-		return nil, safeError("load AWS configuration", err)
+		return nil, fmt.Errorf("load AWS configuration: %w", err)
 	}
 	return newProviderWithClient(cfg, secretsmanager.NewFromConfig(sdk)), nil
 }
@@ -56,26 +54,4 @@ func (p *Provider) Definition() contracts.ProviderDefinition {
 			Manager: "https://console.aws.amazon.com/secretsmanager/listsecrets?region=" + p.cfg.Region,
 		},
 	}
-}
-
-// AWS error messages can include ARNs, credential paths and request data.
-// Preserve cancellation and known service error codes without logging the response.
-func safeError(operation string, err error) error {
-	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%s: %w", operation, context.Canceled)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch code := apiErr.ErrorCode(); code {
-		case "AccessDenied", "AccessDeniedException", "ResourceNotFoundException", "InvalidRequestException",
-			"InvalidParameterException", "Throttling", "ThrottlingException", "TooManyRequestsException",
-			"InvalidNextTokenException", "DecryptionFailure", "EncryptionFailure", "InternalServiceError",
-			"UnrecognizedClientException", "ExpiredTokenException", "LimitExceededException":
-			return fmt.Errorf("%s: %s", operation, code)
-		}
-	}
-	return fmt.Errorf("%s: AWS request failed", operation)
 }

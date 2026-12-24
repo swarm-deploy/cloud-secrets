@@ -57,6 +57,7 @@ func TestCreateAndListPaths(t *testing.T) {
 		omit                             bool
 		value                            []byte
 	}{
+		{"repeated prefix", "production/", "production/db", "production/production/db", "production_db", true, []byte("hello")},
 		{"relative", "production/", "db/password", "production/db/password", "db_password", true, []byte("hello\n")},
 		{"full", "production", "production/db", "production/db", "production_db", false, []byte{0xff, 0}},
 		{"leading slash", "/production/", "/production/db", "/production/db", "production_db", false, []byte("hello")},
@@ -103,9 +104,7 @@ func TestCreateAndListPaths(t *testing.T) {
 			assert.Equal(t, strings.TrimPrefix(tt.path, "/"), secret.Path)
 			assert.Equal(t, tt.full, secret.FullPath)
 			assert.Equal(t, *entry.Description, secret.Description)
-			name, err := provider.cfg.dockerName(secret.Path)
-			require.NoError(t, err)
-			assert.Equal(t, tt.docker, name)
+			assert.Equal(t, tt.docker, provider.cfg.dockerName(secret.Path))
 			out := testGet(string(tt.value))
 			if input.SecretBinary != nil {
 				out.SecretString, out.SecretBinary = nil, tt.value
@@ -129,7 +128,6 @@ func TestInvalidCreate(t *testing.T) {
 		{"empty payload", contracts.CreateSecretRequest{Path: "db"}},
 		{"payload too large", contracts.CreateSecretRequest{Path: "db", Value: make([]byte, maxValueLength+1)}},
 		{"description", contracts.CreateSecretRequest{Path: "db", Description: strings.Repeat("x", maxDescriptionLength+1), Value: []byte("x")}},
-		{"full path", contracts.CreateSecretRequest{Path: "production/db", Value: []byte("x")}},
 		{"leading slash", contracts.CreateSecretRequest{Path: "/db", Value: []byte("x")}},
 		{"traversal", contracts.CreateSecretRequest{Path: "../db", Value: []byte("x")}},
 		{"invalid docker name", contracts.CreateSecretRequest{Path: "db@2", Value: []byte("x")}},
@@ -153,8 +151,8 @@ func TestAWSCreateError(t *testing.T) {
 	} {
 		require.ErrorIs(t, createError(tt.err), tt.want)
 	}
-	err := createError(errors.New("synthetic private data"))
-	assert.NotContains(t, err.Error(), "synthetic private data")
+	cause := errors.New("request failed")
+	require.ErrorIs(t, createError(cause), cause)
 }
 
 func TestInvalidAWSListing(t *testing.T) {
@@ -164,22 +162,93 @@ func TestInvalidAWSListing(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		entries []types.SecretListEntry
+		detail  string
 	}{
-		{"missing ARN", []types.SecretListEntry{missingARN}},
-		{"duplicate", []types.SecretListEntry{testEntry(testName, ""), testEntry(testName, "")}},
-		{"field collides with ordinary", []types.SecretListEntry{testEntry(testName, "password"), testEntry(testName+"-password", "")}},
-		{"delimiter collision", []types.SecretListEntry{testEntry(testName+"/db", ""), testEntry(testName+"-db", "")}},
-		{"case collision", []types.SecretListEntry{testEntry(testName, ""), testEntry("production/Postgres", "")}},
-		{"invalid tag", []types.SecretListEntry{testEntry(testName, "a a")}},
+		{"missing ARN", []types.SecretListEntry{missingARN}, "ARN"},
+		{"duplicate", []types.SecretListEntry{testEntry(testName, ""), testEntry(testName, "")}, "duplicate"},
+		{"field collides with ordinary", []types.SecretListEntry{testEntry(testName, "password"), testEntry(testName+"-password", "")}, `Docker secret "postgres-password"`},
+		{"delimiter collision", []types.SecretListEntry{testEntry(testName+"/db", ""), testEntry(testName+"-db", "")}, `Docker secret "postgres-db"`},
+		{"case collision", []types.SecretListEntry{testEntry(testName, ""), testEntry("production/Postgres", "")}, "Docker secret"},
+		{"duplicate field", []types.SecretListEntry{testEntry(testName, "a a")}, "duplicate"},
+		{"unsupported field", []types.SecretListEntry{testEntry(testName, "a@b")}, `Docker secret "postgres-a@b"`},
+		{"trailing dash", []types.SecretListEntry{testEntry(testName, "a-")}, `Docker secret "postgres-a-"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			p, client := testProvider(t)
 			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: tt.entries}, nil)
 			result, err := p.ListSecrets(t.Context())
-			require.Error(t, err)
+			require.ErrorContains(t, err, tt.detail)
 			assert.Nil(t, result)
+			for _, entry := range tt.entries {
+				assert.ErrorContains(t, err, sdk.ToString(entry.Name))
+			}
 		})
+	}
+}
+
+func TestListSkipsUnsupportedNames(t *testing.T) {
+	t.Parallel()
+	p, client := testProvider(t)
+	p.cfg.SecretPrefix, p.cfg.SecretOmitPrefix = "", false
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+		SecretList: []types.SecretListEntry{
+			testEntry("db", ""),
+			testEntry("rds!db-1234", ""),
+			testEntry("app@tenant", "@all"),
+			testEntry("invalid//path", ""),
+			testEntry("invalid-", ""),
+			testEntry(strings.Repeat("x", secretname.MaxLength-1), "@all"),
+			testEntry(strings.Repeat("x", secretname.MaxLength+1), ""),
+			testEntry("redis", ""),
+		},
+	}, nil)
+	secrets, err := p.ListSecrets(t.Context())
+	require.NoError(t, err)
+	require.Len(t, secrets, 2)
+	assert.Contains(t, secrets, "db")
+	assert.Contains(t, secrets, "redis")
+}
+
+func TestExtractedDockerNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ tag, name, prefix string }{
+		{"_token .dockerconfigjson", testName, "postgres-"},
+		{"@all", testName, "postgres-"},
+		{"@all", testName + "-", "postgres--"},
+	} {
+		t.Run(tc.name+"/"+tc.tag, func(t *testing.T) {
+			t.Parallel()
+			p, client := testProvider(t)
+			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+				SecretList: []types.SecretListEntry{testEntry(tc.name, tc.tag)},
+			}, nil)
+			client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(`{"_token":"first",".dockerconfigjson":"second"}`), nil)
+			secrets, err := p.ListSecrets(t.Context())
+			require.NoError(t, err)
+			for key, want := range map[string]string{"_token": "first", ".dockerconfigjson": "second"} {
+				name := tc.prefix + key
+				require.Contains(t, secrets, name)
+				got, err := secrets[name].GetPayload(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got))
+			}
+		})
+	}
+}
+
+func TestAllRejectsInvalidFields(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`{"a/b":"synthetic"}`, `{"":"synthetic"}`, `{"a-":"synthetic"}`} {
+		p, client := testProvider(t)
+		client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+			SecretList: []types.SecretListEntry{testEntry(testName, "@all")},
+		}, nil)
+		client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(value), nil)
+		list, err := p.ListSecrets(t.Context())
+		require.ErrorContains(t, err, testName)
+		assert.NotContains(t, err.Error(), "synthetic")
+		assert.Nil(t, list)
 	}
 }
 

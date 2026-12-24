@@ -164,6 +164,9 @@ Set the `cloud-secrets.extract` tag on `prod/orders` to choose which top-level k
 | `db-user db-password` | `orders-db-user`, `orders-db-password` |
 | `@all` | One secret per top-level key |
 
+Cloud-secrets checks the complete Docker name. For example, the key `_token` in
+`prod/orders` becomes `orders-_token`. Selected keys cannot be empty or contain `/`.
+
 ## Secret names and rotation
 
 `AWS_SECRET_PREFIX=prod/` includes subfolders. With `AWS_SECRET_OMIT_PREFIX=true`,
@@ -173,12 +176,16 @@ To synchronize the entire region, omit both variables.
 A leading slash matters in AWS. Cloud-secrets drops it from Docker names and replaces
 folder separators with `-`. Set `CS_SECRET_NAME_FOLDER_DELIMITER=_` to use underscores.
 
+If an AWS name cannot be used in Swarm, cloud-secrets logs a warning and skips that
+secret. For example, a secret named `rds!db-1234` will not block other secrets in the
+region. If two secrets map to the same Docker name, sync stops and reports both sources.
+
 Cloud-secrets tracks the version labeled `AWSCURRENT` and updates services that use a
 rotated secret. If you supply a `ClientRequestToken` when recreating a secret under
 the same name, use a new token.
 
 > [!IMPORTANT]
 > Cleanup is disabled by default. With `CS_CLEANUP_ORPHANED=true`, cloud-secrets removes
-> unused managed secrets missing from the current sync. This includes secrets without
-> `AWSCURRENT`, secrets scheduled for deletion, and keys removed from the extraction tag.
+> unused managed secrets missing from the current sync. This includes skipped secrets,
+> secrets without `AWSCURRENT`, secrets scheduled for deletion, and keys removed from the extraction tag.
 > Changing the AWS account, region or prefix can also put secrets outside the sync scope.

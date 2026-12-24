@@ -40,7 +40,7 @@ func TestExtract(t *testing.T) {
 
 func TestInvalidExtractTag(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"", "  ", "a a", "a A", "@all a", "a/b", "a@b", "a-"} {
+	for _, value := range []string{"", "  ", "a a", "a A", "@all a", "a/b"} {
 		_, err := parseSelection([]types.Tag{{Key: sdk.String(extractTag), Value: sdk.String(value)}})
 		require.Error(t, err)
 	}

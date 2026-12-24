@@ -8,18 +8,13 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
-var dockerName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`)
+var dockerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-func (c Config) logicalName(name string) (string, error) {
-	prefix := c.prefix()
-	if !strings.HasPrefix(name, prefix) || len(name) == len(prefix) || len(name) > maxNameLength ||
-		!namePattern.MatchString(name) || !validSegments(name) {
-		return "", errors.New("invalid or out-of-scope AWS secret name")
-	}
+func (c Config) logicalName(name string) string {
 	if c.SecretOmitPrefix {
-		name = strings.TrimPrefix(name, prefix)
+		name = strings.TrimPrefix(name, c.prefix())
 	}
-	return name, nil
+	return strings.TrimPrefix(name, "/")
 }
 
 func (c Config) createName(path string) (string, error) {
@@ -28,27 +23,30 @@ func (c Config) createName(path string) (string, error) {
 		if strings.HasPrefix(path, "/") {
 			return "", errors.New("expected a relative AWS secret path")
 		}
-		if relative := strings.TrimPrefix(c.prefix(), "/"); relative != "" && strings.HasPrefix(path, relative) {
-			return "", errors.New("expected a path without the AWS secret prefix")
-		}
 		name = c.prefix() + path
 	}
-	logical, err := c.logicalName(name)
-	if err != nil || logical != path {
+	if !strings.HasPrefix(name, c.prefix()) || len(name) > maxNameLength ||
+		!namePattern.MatchString(name) || !validSegments(name) {
 		return "", errors.New("invalid AWS secret path for configured prefix")
 	}
-	if _, err = c.dockerName(path); err != nil {
-		return "", err
+	if !validDockerName(c.dockerName(c.logicalName(name))) {
+		return "", errors.New("AWS secret path cannot be represented as a Docker secret name")
 	}
 	return name, nil
 }
 
-func (c Config) dockerName(path string) (string, error) {
-	name := strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", string(c.FolderDelimiter))
-	if len(name) > secretname.MaxLength || !dockerName.MatchString(name) {
-		return "", errors.New("AWS secret path cannot be represented as a Docker secret name")
-	}
-	return name, nil
+func (c Config) dockerName(path string) string {
+	return strings.ReplaceAll(path, "/", string(c.FolderDelimiter))
+}
+
+func validDockerName(name string) bool {
+	return len(name) <= secretname.MaxLength && dockerNamePattern.MatchString(name) &&
+		strings.TrimRight(name, "._-") == name
+}
+
+// A field suffix can follow a separator. Reserve space for the delimiter and at least one key character.
+func validDockerPrefix(name string) bool {
+	return len(name)+2 <= secretname.MaxLength && dockerNamePattern.MatchString(name)
 }
 
 func (c Config) fieldPath(path, field string) string {

@@ -45,8 +45,6 @@ func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretR
 
 func createError(err error) error {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return safeError("AWS CreateSecret", err)
 	case errors.As(err, new(*types.ResourceExistsException)):
 		return contracts.ErrSecretAlreadyExists
 	case errors.As(err, new(*types.InvalidParameterException)):
@@ -54,6 +52,6 @@ func createError(err error) error {
 	case errors.As(err, new(*types.InvalidRequestException)), errors.As(err, new(*types.PreconditionNotMetException)):
 		return contracts.ErrCreateConflict
 	default:
-		return safeError("AWS CreateSecret", err)
+		return fmt.Errorf("AWS CreateSecret: %w", err)
 	}
 }

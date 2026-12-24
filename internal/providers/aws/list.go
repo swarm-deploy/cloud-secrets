@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -36,16 +37,16 @@ func (p *Provider) list(ctx context.Context) (map[string]source, error) {
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			return nil, safeError("AWS ListSecrets", err)
+			return nil, fmt.Errorf("AWS ListSecrets: %w", err)
 		}
-		if err = p.addPage(sources, page.SecretList); err != nil {
+		if err = p.addPage(ctx, sources, page.SecretList); err != nil {
 			return nil, err
 		}
 	}
 	return sources, nil
 }
 
-func (p *Provider) addPage(sources map[string]source, entries []types.SecretListEntry) error {
+func (p *Provider) addPage(ctx context.Context, sources map[string]source, entries []types.SecretListEntry) error {
 	for _, entry := range entries {
 		name := aws.ToString(entry.Name)
 		if name == "" {
@@ -59,20 +60,37 @@ func (p *Provider) addPage(sources map[string]source, entries []types.SecretList
 			continue
 		}
 		if _, exists := sources[name]; exists {
-			return errors.New("AWS ListSecrets returned a duplicate name")
+			return fmt.Errorf("AWS ListSecrets returned duplicate secret %q", name)
 		}
-		src, err := p.metadata(entry, version)
+		id := sourceID{arn: aws.ToString(entry.ARN), version: version}
+		if id.arn == "" {
+			return fmt.Errorf("AWS secret %q has no ARN", name)
+		}
+		selected, err := parseSelection(entry.Tags)
 		if err != nil {
 			return fmt.Errorf("AWS secret %q: %w", name, err)
 		}
-		sources[name] = src
+		path := p.cfg.logicalName(name)
+		docker := p.cfg.dockerName(path)
+		valid := validDockerName(docker)
+		if selected.all || selected.fields != nil {
+			valid = validDockerPrefix(docker)
+		}
+		if !validSegments(name) || !valid {
+			slog.WarnContext(ctx, "Skipping AWS secret with unsupported name", "aws.name", name, "docker.name", docker)
+			continue
+		}
+		sources[name] = source{
+			sourceID: id, name: name, path: path,
+			description: aws.ToString(entry.Description), selection: selected,
+		}
 	}
 	return nil
 }
 
 func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[string]contracts.Secret, error) {
 	secrets := make(map[string]contracts.Secret)
-	names := make(map[string]bool)
+	names := make(map[string]string)
 	fields := make(map[sourceID][]string)
 	for _, src := range sources {
 		doc := &document{client: p.client, source: src}
@@ -81,7 +99,7 @@ func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[s
 			var err error
 			keys, err = p.allFields(ctx, doc)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("extract fields from AWS secret %q: %w", src.name, err)
 			}
 			fields[src.sourceID] = keys
 		} else if keys == nil {
@@ -89,15 +107,18 @@ func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[s
 		}
 		for _, field := range keys {
 			secret := p.secret(src, field, doc)
-			docker, err := p.cfg.dockerName(secret.Path)
-			if err != nil || (src.selection.all && !dockerName.MatchString(field)) {
-				return nil, errors.New("invalid AWS secret or extracted Docker field name")
+			docker := p.cfg.dockerName(secret.Path)
+			if src.selection.all && !validField(field) {
+				return nil, fmt.Errorf("AWS secret %q has invalid JSON field %q", src.name, field)
+			}
+			if field != "" && !validDockerName(docker) {
+				return nil, fmt.Errorf("AWS secret %q field %q maps to invalid Docker secret %q", src.name, field, docker)
 			}
 			key := strings.ToLower(docker)
-			if names[key] {
-				return nil, errors.New("AWS secrets map to the same Docker secret name")
+			if previous, exists := names[key]; exists {
+				return nil, fmt.Errorf("AWS secrets %q and %q map to the same Docker secret %q", previous, src.name, docker)
 			}
-			names[key] = true
+			names[key] = src.name
 			secrets[secret.Path] = secret
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -39,14 +40,18 @@ func parseSelection(tags []types.Tag) (selection, error) {
 		}
 		seen := make(map[string]bool, len(fields))
 		for _, field := range fields {
-			if !dockerName.MatchString(field) || seen[strings.ToLower(field)] {
-				return selection{}, errors.New("invalid or duplicate cloud-secrets.extract field")
+			if field == "@all" || !validField(field) || seen[strings.ToLower(field)] {
+				return selection{}, fmt.Errorf("invalid or duplicate cloud-secrets.extract field %q", field)
 			}
 			seen[strings.ToLower(field)] = true
 		}
 		selected.fields = fields
 	}
 	return selected, nil
+}
+
+func validField(field string) bool {
+	return field != "" && !strings.Contains(field, "/")
 }
 
 func (s selection) includes(field string) bool {
@@ -91,7 +96,7 @@ func (d *document) read(ctx context.Context) (map[string][]byte, error) {
 		SecretId: aws.String(src.arn), VersionId: aws.String(src.version), VersionStage: aws.String(current),
 	})
 	if err != nil {
-		return nil, safeError("AWS GetSecretValue", err)
+		return nil, fmt.Errorf("AWS GetSecretValue %q: %w", src.name, err)
 	}
 	value := out.SecretBinary
 	if out.SecretString != nil {
