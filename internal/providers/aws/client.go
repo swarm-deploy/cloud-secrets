@@ -21,8 +21,4 @@ type Client interface {
 	CreateSecret(
 		context.Context, *secretsmanager.CreateSecretInput, ...func(*secretsmanager.Options),
 	) (*secretsmanager.CreateSecretOutput, error)
-	// DescribeSecret checks a specific source without reading the value.
-	DescribeSecret(
-		context.Context, *secretsmanager.DescribeSecretInput, ...func(*secretsmanager.Options),
-	) (*secretsmanager.DescribeSecretOutput, error)
 }

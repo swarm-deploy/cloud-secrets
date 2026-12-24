@@ -67,8 +67,8 @@ to a file containing the expected account ID. Set `DOCKER_HOST` to the isolated 
 and `CS_AWS_E2E_SWARM_NODE` to its node ID. The test checks the account and Swarm identity
 before writing. Set `CS_AWS_E2E_ARN_LEDGER` to a new private file outside the repository
 for independent cleanup verification. The test also creates a private companion file
-with the suffix `.names` for interrupted creates. In addition to the [sync and gRPC permissions](./docs/usage_aws.md#iam-permissions),
-the test needs `secretsmanager:TagResource`, `secretsmanager:PutSecretValue`,
+with the suffix `.names` for interrupted creates. In addition to the [sync and gRPC permissions](./docs/usage_aws.md#steps),
+the test needs `secretsmanager:DescribeSecret`, `secretsmanager:TagResource`, `secretsmanager:PutSecretValue`,
 `secretsmanager:UpdateSecretVersionStage`, `secretsmanager:DeleteSecret` and
 `secretsmanager:RestoreSecret` under `cloud-secrets-e2e/*`. The test uses STS to
 verify the account. Start with no managed secrets in Swarm because cleanup applies

@@ -18,10 +18,6 @@ func (c Config) logicalName(name string) (string, error) {
 	}
 	if c.SecretOmitPrefix {
 		name = strings.TrimPrefix(name, prefix)
-		relative := strings.TrimPrefix(prefix, "/")
-		if relative != "" && strings.HasPrefix(name, relative) {
-			return "", errors.New("ambiguous repeated AWS prefix")
-		}
 	}
 	return name, nil
 }
@@ -31,6 +27,9 @@ func (c Config) createName(path string) (string, error) {
 	if c.SecretOmitPrefix {
 		if strings.HasPrefix(path, "/") {
 			return "", errors.New("expected a relative AWS secret path")
+		}
+		if relative := strings.TrimPrefix(c.prefix(), "/"); relative != "" && strings.HasPrefix(path, relative) {
+			return "", errors.New("expected a path without the AWS secret prefix")
 		}
 		name = c.prefix() + path
 	}

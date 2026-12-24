@@ -55,12 +55,11 @@ func (s selection) includes(field string) bool {
 
 // A document is shared only by the loaders returned by a single ListSecrets.
 type document struct {
-	client  Client
-	source  source
-	confirm func()
-	once    sync.Once
-	values  map[string][]byte
-	err     error
+	client Client
+	source source
+	once   sync.Once
+	values map[string][]byte
+	err    error
 }
 
 func (d *document) loader(field string) func(context.Context) ([]byte, error) {
@@ -82,9 +81,6 @@ func (d *document) loader(field string) func(context.Context) ([]byte, error) {
 func (d *document) load(ctx context.Context) error {
 	d.once.Do(func() {
 		d.values, d.err = d.read(ctx)
-		if d.err == nil && d.confirm != nil {
-			d.confirm()
-		}
 	})
 	return d.err
 }
@@ -97,19 +93,12 @@ func (d *document) read(ctx context.Context) (map[string][]byte, error) {
 	if err != nil {
 		return nil, safeError("AWS GetSecretValue", err)
 	}
-	if out == nil || aws.ToString(out.ARN) != src.arn || aws.ToString(out.Name) != src.name ||
-		aws.ToString(out.VersionId) != src.version || !slices.Contains(out.VersionStages, current) {
-		return nil, errors.New("AWS GetSecretValue returned a different source or AWSCURRENT version")
-	}
-	if (out.SecretString == nil) == (out.SecretBinary == nil) {
-		return nil, errors.New("AWS GetSecretValue returned ambiguous payload")
-	}
 	value := out.SecretBinary
 	if out.SecretString != nil {
 		value = []byte(*out.SecretString)
 	}
-	if len(value) == 0 || len(value) > maxValueLength {
-		return nil, errors.New("invalid AWS payload length")
+	if len(value) == 0 {
+		return nil, errors.New("AWS GetSecretValue returned an empty value")
 	}
 	if src.selection.includes("") {
 		return map[string][]byte{"": value}, nil

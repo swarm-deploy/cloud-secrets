@@ -29,12 +29,6 @@ type Client interface {
 	ListServices(ctx context.Context) ([]swarm.Service, error)
 }
 
-// InventoryClient exposes all physical names in the same snapshot as managed groups.
-type InventoryClient interface {
-	// SecretInventory returns logical groups and all case-folded physical Docker secret names.
-	SecretInventory(ctx context.Context) (map[string]*ExistingSecret, map[string]struct{}, error)
-}
-
 type CreatingSecret struct {
 	// Labels contains provider metadata; internal reconciliation labels take precedence.
 	Labels map[string]string

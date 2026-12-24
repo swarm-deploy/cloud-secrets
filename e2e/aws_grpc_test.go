@@ -133,18 +133,6 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 		t.Fatal("gRPC Create failed")
 	}
 	created = true
-	_, firstErr := controller.Sync(ctx, &grpcapi.SyncRequest{})
-	t.Logf("first gRPC Sync status: %s", status.Code(firstErr))
-	captureSnapshot()
-	if firstErr == nil {
-		found := false
-		for _, item := range snapshots {
-			if item.Spec.Name == logical && item.Spec.Labels["external_path"] == name {
-				found = true
-			}
-		}
-		require.True(t, found, "first successful Sync did not create Docker secret")
-	}
 	resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 70*time.Second)
 	resolveErr := resolve(resolveCtx)
 	resolveCancel()
@@ -160,6 +148,9 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 	deadline := time.Now().Add(6 * time.Minute)
 	var secretID string
 	for {
+		_, syncErr := controller.Sync(ctx, &grpcapi.SyncRequest{})
+		captureSnapshot()
+		require.Equal(t, codes.OK, status.Code(syncErr), "gRPC Sync failed")
 		for _, item := range snapshots {
 			if _, known := identity.versions[item.Spec.Labels["external_version_id"]]; known && item.Spec.Name == logical && item.Spec.Labels["external_path"] == name {
 				secretID = item.ID
@@ -176,8 +167,6 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 			t.Fatal("gRPC Sync timed out")
 		case <-time.After(2 * time.Second):
 		}
-		_, _ = controller.Sync(ctx, &grpcapi.SyncRequest{})
-		captureSnapshot()
 	}
 	_, _ = awsCheckService(t, ctx, docker, logical, secretID, value)
 	_, err = secrets.Create(ctx, &grpcapi.CreateSecretRequest{Path: logical, Value: []byte("synthetic-overwrite")})

@@ -5,7 +5,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -771,73 +770,6 @@ func TestStagedVersionIndex(t *testing.T) {
 				{ID: "staged", Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
 			}}
 			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}))
-		})
-	}
-}
-
-func TestRotationReservesStableAndPhysicalNames(t *testing.T) {
-	t.Parallel()
-	for _, scenario := range []string{"incoming stable name", "existing physical name", "case collision"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			ctrl := gomock.NewController(t)
-			docker := engine.NewMockClient(ctrl)
-			provider := contracts.NewMockProvider(ctrl)
-			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "rotation"})
-			s := NewSynchronizer(docker, provider, group.Secrets, false, secretname.FolderDelimiterDash)
-			parent := engine.ExistingSecret{ID: "old", Path: "x", Managed: true, Versions: []engine.ExistingSecretVersion{
-				{ID: "old", Name: "x", Managed: true, ExternalID: "old"},
-			}}
-			load := func(context.Context) ([]byte, error) { return []byte("synthetic"), nil }
-			incoming := map[string]contracts.Secret{"x": {Path: "x", VersionID: "v", GetPayload: load}}
-			if scenario == "existing physical name" {
-				parent.Versions = append(parent.Versions, engine.ExistingSecretVersion{
-					ID: "temp", Name: "X-v", Managed: true, ExternalID: "other",
-				})
-				docker.EXPECT().RemoveSecret(gomock.Any(), "temp").Return(nil)
-			} else {
-				name := "x-v"
-				if scenario == "case collision" {
-					name = "X-V"
-				}
-				incoming[name] = contracts.Secret{Path: name, VersionID: "v", GetPayload: load}
-				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
-					Path: name, Value: []byte("synthetic"), ExternalVersionID: "v",
-				}).Return(nil)
-			}
-			docker.EXPECT().ListServices(gomock.Any()).Return(nil, nil)
-			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{"x": &parent}, nil)
-			provider.EXPECT().ListSecrets(gomock.Any()).Return(incoming, nil)
-			docker.EXPECT().CreateSecretVersion(gomock.Any(), parent, gomock.Any()).DoAndReturn(
-				func(_ context.Context, _ engine.ExistingSecret, version engine.CreatingSecretVersion) (engine.CreatedSecretVersion, error) {
-					assert.NoError(t, uuid.Validate(version.Path))
-					return engine.CreatedSecretVersion{ID: "new", Name: version.Path}, nil
-				})
-			docker.EXPECT().RemoveSecret(gomock.Any(), "old").Return(nil)
-			docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
-				Path: "x", Value: []byte("synthetic"), ExternalVersionID: "v",
-			}).Return(nil)
-			result, err := s.Sync(t.Context())
-			require.NoError(t, err)
-			assert.Equal(t, 1, result.Updated)
-		})
-	}
-}
-
-func TestIncomingStableNameAlreadyOccupied(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"x-v", "X-V"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			provider := contracts.NewMockProvider(gomock.NewController(t))
-			s := Synchronizer{secretProvider: provider, folderDelimiter: secretname.FolderDelimiterDash}
-			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
-				name: {Path: name, VersionID: "v"},
-			}, nil)
-			payload := &syncPayload{reservedNames: map[string]struct{}{"x-v": {}}}
-			err := s.loadExternalState(t.Context(), payload)
-			require.ErrorContains(t, err, "occupied")
-			assert.Nil(t, payload.externalSecrets)
 		})
 	}
 }

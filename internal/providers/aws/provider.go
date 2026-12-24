@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -15,29 +14,18 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
-const visibilityWindow = 5 * time.Minute
-
 type sourceID struct {
 	arn     string
 	version string
-}
-
-type pendingCreate struct {
-	sourceID
-	expires     time.Time
-	readVersion string
 }
 
 // Provider reads metadata on each list. Only metadata survives across lists.
 type Provider struct {
 	cfg    Config
 	client Client
-	now    func() time.Time
 
-	listMu  sync.Mutex
-	mu      sync.Mutex
-	pending map[string]pendingCreate
-	fields  map[sourceID][]string
+	listMu sync.Mutex
+	fields map[sourceID][]string
 }
 
 // NewProvider uses the standard AWS SDK credential chain.
@@ -52,15 +40,11 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	if err != nil {
 		return nil, safeError("load AWS configuration", err)
 	}
-	return newProviderWithClient(cfg, secretsmanager.NewFromConfig(sdk), time.Now), nil
+	return newProviderWithClient(cfg, secretsmanager.NewFromConfig(sdk)), nil
 }
 
-func newProviderWithClient(cfg Config, client Client, now func() time.Time) *Provider {
-	return &Provider{
-		cfg: cfg, client: client, now: now,
-		pending: make(map[string]pendingCreate),
-		fields:  make(map[sourceID][]string),
-	}
+func newProviderWithClient(cfg Config, client Client) *Provider {
+	return &Provider{cfg: cfg, client: client}
 }
 
 // Definition returns links for the configured region.

@@ -19,36 +19,11 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 	p.listMu.Lock()
 	defer p.listMu.Unlock()
 
-	p.mu.Lock()
-	for name, created := range p.pending {
-		if !p.now().Before(created.expires) {
-			delete(p.pending, name)
-		}
-	}
-	pending := maps.Clone(p.pending)
-	p.mu.Unlock()
-
 	sources, err := p.list(ctx)
 	if err != nil {
 		return nil, err
 	}
-	confirmed, err := p.includeCreated(ctx, sources, pending)
-	if err != nil {
-		return nil, err
-	}
-	secrets, fields, err := p.expand(ctx, sources, pending, confirmed)
-	if err != nil {
-		return nil, err
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.fields = fields
-	for name, src := range sources {
-		if created, ok := confirmed[name]; ok && created.readVersion == src.version && p.pending[name] == created {
-			delete(p.pending, name)
-		}
-	}
-	return secrets, nil
+	return p.expand(ctx, sources)
 }
 
 func (p *Provider) list(ctx context.Context) (map[string]source, error) {
@@ -57,30 +32,17 @@ func (p *Provider) list(ctx context.Context) (map[string]source, error) {
 		input.Filters = []types.Filter{{Key: types.FilterNameStringTypeName, Values: []string{prefix}}}
 	}
 	sources := make(map[string]source)
-	seenTokens := make(map[string]bool)
-	for {
-		page, err := p.client.ListSecrets(ctx, input)
+	paginator := secretsmanager.NewListSecretsPaginator(p.client, input)
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
 		if err != nil {
 			return nil, safeError("AWS ListSecrets", err)
-		}
-		if page == nil {
-			return nil, errors.New("AWS ListSecrets returned no page")
 		}
 		if err = p.addPage(sources, page.SecretList); err != nil {
 			return nil, err
 		}
-		if page.NextToken == nil {
-			return sources, nil
-		}
-		token := aws.ToString(page.NextToken)
-		if token == "" || seenTokens[token] {
-			return nil, errors.New("invalid or repeated AWS ListSecrets page token")
-		}
-		seenTokens[token] = true
-		next := *input
-		next.NextToken = page.NextToken
-		input = &next
 	}
+	return sources, nil
 }
 
 func (p *Provider) addPage(sources map[string]source, entries []types.SecretListEntry) error {
@@ -92,95 +54,34 @@ func (p *Provider) addPage(sources map[string]source, entries []types.SecretList
 		if !strings.HasPrefix(name, p.cfg.prefix()) || entry.DeletedDate != nil {
 			continue
 		}
+		version := currentVersion(entry.SecretVersionsToStages)
+		if version == "" {
+			continue
+		}
 		if _, exists := sources[name]; exists {
 			return errors.New("AWS ListSecrets returned a duplicate name")
 		}
-		src, err := p.metadata(entry)
+		src, err := p.metadata(entry, version)
 		if err != nil {
-			return fmt.Errorf("AWS ListSecrets metadata: %w", err)
+			return fmt.Errorf("AWS secret %q: %w", name, err)
 		}
 		sources[name] = src
 	}
 	return nil
 }
 
-func (p *Provider) includeCreated(
-	ctx context.Context, sources map[string]source, pending map[string]pendingCreate,
-) (map[string]pendingCreate, error) {
-	confirmed := make(map[string]pendingCreate)
-	for name, created := range pending {
-		listed, found := sources[name]
-		sameARN := found && listed.arn == created.arn
-		if sameARN &&
-			(listed.version == created.version || listed.version == created.readVersion) {
-			confirmed[name] = created
-			continue
-		}
-		out, err := p.describeCreated(ctx, name, created)
-		if err != nil {
-			return nil, fmt.Errorf("confirm AWS creation, retry Sync: %w", err)
-		}
-		if out.DeletedDate != nil {
-			if sameARN {
-				delete(sources, name)
-			}
-			continue
-		}
-		src, err := p.described(out)
-		if err != nil {
-			return nil, fmt.Errorf("confirm AWS creation, retry Sync: %w", err)
-		}
-		if sameARN && listed.version != src.version {
-			return nil, errors.New("conflicting AWS versions after creation, retry Sync")
-		}
-		if sameARN {
-			confirmed[name] = created
-		}
-		sources[name] = src
-	}
-	return confirmed, nil
-}
-
-func (p *Provider) describeCreated(
-	ctx context.Context, name string, created pendingCreate,
-) (*secretsmanager.DescribeSecretOutput, error) {
-	out, err := p.client.DescribeSecret(ctx, &secretsmanager.DescribeSecretInput{SecretId: aws.String(created.arn)})
-	if err != nil {
-		return nil, safeError("AWS DescribeSecret", err)
-	}
-	if out == nil || aws.ToString(out.Name) != name || aws.ToString(out.ARN) != created.arn {
-		return nil, errors.New("AWS creation is not yet visible")
-	}
-	if out.DeletedDate != nil {
-		p.mu.Lock()
-		if p.pending[name] == created {
-			delete(p.pending, name)
-		}
-		p.mu.Unlock()
-	}
-	return out, nil
-}
-
-func (p *Provider) described(out *secretsmanager.DescribeSecretOutput) (source, error) {
-	return p.metadata(types.SecretListEntry{ARN: out.ARN, Name: out.Name,
-		SecretVersionsToStages: out.VersionIdsToStages, Tags: out.Tags, Description: out.Description})
-}
-
-func (p *Provider) expand(
-	ctx context.Context, sources map[string]source, pending, confirmed map[string]pendingCreate,
-) (map[string]contracts.Secret, map[sourceID][]string, error) {
+func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[string]contracts.Secret, error) {
 	secrets := make(map[string]contracts.Secret)
 	names := make(map[string]bool)
 	fields := make(map[sourceID][]string)
-	for name, src := range sources {
-		_, listed := confirmed[name]
-		doc := p.newDocument(src, pending[name], listed)
+	for _, src := range sources {
+		doc := &document{client: p.client, source: src}
 		keys := src.selection.fields
 		if src.selection.all {
 			var err error
 			keys, err = p.allFields(ctx, doc)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			fields[src.sourceID] = keys
 		} else if keys == nil {
@@ -190,38 +91,18 @@ func (p *Provider) expand(
 			secret := p.secret(src, field, doc)
 			docker, err := p.cfg.dockerName(secret.Path)
 			if err != nil || (src.selection.all && !dockerName.MatchString(field)) {
-				return nil, nil, errors.New("invalid AWS secret or extracted Docker field name")
+				return nil, errors.New("invalid AWS secret or extracted Docker field name")
 			}
 			key := strings.ToLower(docker)
 			if names[key] {
-				return nil, nil, errors.New("AWS secrets map to the same Docker secret name")
+				return nil, errors.New("AWS secrets map to the same Docker secret name")
 			}
 			names[key] = true
 			secrets[secret.Path] = secret
 		}
 	}
-	return secrets, fields, nil
-}
-
-func (p *Provider) newDocument(src source, created pendingCreate, listed bool) *document {
-	doc := &document{client: p.client, source: src}
-	if created.arn != "" {
-		doc.confirm = func() {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			current := p.pending[src.name]
-			if current.sourceID != created.sourceID || current.expires != created.expires {
-				return
-			}
-			if listed {
-				delete(p.pending, src.name)
-				return
-			}
-			current.readVersion = src.version
-			p.pending[src.name] = current
-		}
-	}
-	return doc
+	p.fields = fields
+	return secrets, nil
 }
 
 func (p *Provider) allFields(ctx context.Context, doc *document) ([]string, error) {

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/swarm-deploy/cloud-secrets/internal/engine"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
@@ -111,7 +110,6 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 		target = engine.CreatedSecretVersion{ID: version.ID, Name: version.Name}
 		obsolete.Versions = slices.Delete(slices.Clone(swarmSecret.Versions), staged, staged+1)
 	} else {
-		secretPayload.Path = payload.reserveVersionName(secretPayload.Path)
 		source := *swarmSecret
 		source.ExternalPath = externalSecret.FullPath
 		target, err = s.engine.CreateSecretVersion(ctx, source, secretPayload)
@@ -139,18 +137,6 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 	s.metrics.IncUpdated()
 
 	return nil
-}
-
-// reserveVersionName avoids collisions with stable names and other temporary versions.
-func (p *syncPayload) reserveVersionName(name string) string {
-	for {
-		key := strings.ToLower(name)
-		if _, occupied := p.reservedNames[key]; !occupied {
-			p.reservedNames[key] = struct{}{}
-			return name
-		}
-		name = uuid.NewString()
-	}
 }
 
 func (s *Synchronizer) stagedVersionIndex(parent *engine.ExistingSecret, secret contracts.Secret) int {

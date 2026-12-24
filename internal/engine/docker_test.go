@@ -2,10 +2,8 @@ package engine
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 
 	"github.com/moby/moby/api/types/swarm"
@@ -69,8 +67,6 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := w.Write([]byte(`[
-            {"ID":"unmanaged","Spec":{"Name":"Unmanaged"}},
-            {"ID":"orphan","Spec":{"Name":"orphan-version","Labels":{"logical_path":"lost-parent"}}},
             {"ID":"temporary","UpdatedAt":"2026-01-02T00:00:00Z","Spec":{"Name":"generated-name",
                 "Labels":{"type":"certificate","logical_path":"certs-web","external_path":"certificate-manager/id",
                 "external_version_id":"id-2","cloud-secrets.secret.managed":"true"}}},
@@ -84,10 +80,8 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
 	client, err := dock.New(dock.WithHost(server.URL), dock.WithHTTPClient(server.Client()), dock.WithAPIVersion("1.55"))
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, client.Close()) }()
-	secrets, names, err := NewDockerClient(client, metrics.NopDocker{}).SecretInventory(t.Context())
+	secrets, err := NewDockerClient(client, metrics.NopDocker{}).MapSecrets(t.Context())
 	require.NoError(t, err)
-	assert.Len(t, secrets, 1)
-	assert.ElementsMatch(t, []string{"unmanaged", "orphan-version", "generated-name", "certs-web"}, slices.Collect(maps.Keys(names)))
 	secret := secrets["certs-web"]
 	require.NotNil(t, secret)
 	require.Len(t, secret.Versions, 2)

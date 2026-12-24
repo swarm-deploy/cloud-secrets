@@ -19,7 +19,6 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 	}
 
 	// Swarm compares secret names case-insensitively. Preserve the original paths for diagnostics.
-	payload.reservePhysicalNames()
 	paths := make(map[string]string, len(externalSecrets))
 	for _, secret := range externalSecrets {
 		name := s.prepareSecretPath(secret.Path)
@@ -32,9 +31,6 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 
 		existing := payload.swarmSecretsMap[name]
 		if existing == nil {
-			if _, occupied := payload.reservedNames[path]; occupied {
-				return fmt.Errorf("name %q is already occupied by another physical Docker secret", name)
-			}
 			continue
 		}
 		// Older secrets have no type label. Treat them as ordinary secrets.
@@ -46,9 +42,6 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 			}
 		}
 	}
-	for name := range paths {
-		payload.reservedNames[name] = struct{}{}
-	}
 	payload.externalSecrets = externalSecrets
 
 	slog.DebugContext(ctx, "[synchronizer] secrets loaded from external storage",
@@ -56,16 +49,4 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 	)
 
 	return nil
-}
-
-func (payload *syncPayload) reservePhysicalNames() {
-	if payload.reservedNames == nil {
-		payload.reservedNames = make(map[string]struct{})
-		for name, group := range payload.swarmSecretsMap {
-			payload.reservedNames[strings.ToLower(name)] = struct{}{}
-			for _, version := range group.Versions {
-				payload.reservedNames[strings.ToLower(version.Name)] = struct{}{}
-			}
-		}
-	}
 }

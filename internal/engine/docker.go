@@ -126,28 +126,20 @@ func (c *DockerClient) SighUPContainer(ctx context.Context, id string) error {
 }
 
 func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecret, error) {
-	groups, _, err := c.SecretInventory(ctx)
-	return groups, err
-}
-
-// SecretInventory keeps unmanaged names and interrupted temporary versions reserved.
-func (c *DockerClient) SecretInventory(ctx context.Context) (map[string]*ExistingSecret, map[string]struct{}, error) {
 	startedAt := time.Now()
 
 	secrets, err := c.client.SecretList(ctx, dock.SecretListOptions{})
 	if err != nil {
-		return nil, nil, fmt.Errorf("list swarm secrets: %w", err)
+		return nil, fmt.Errorf("list swarm secrets: %w", err)
 	}
 	c.metrics.RecordRequest("list_secrets", time.Since(startedAt))
 
 	slog.DebugContext(ctx, "[engine] fetched secrets", slog.Int("secrets.count", len(secrets.Items)))
 
 	secretsMap := map[string]*ExistingSecret{}
-	names := make(map[string]struct{}, len(secrets.Items))
 
 	// collect secrets
 	for _, secret := range secrets.Items {
-		names[strings.ToLower(secret.Spec.Name)] = struct{}{}
 		path := secret.Spec.Labels[secretlabels.LogicalPathLabel]
 		if path == "" || path != secret.Spec.Name {
 			continue
@@ -186,7 +178,7 @@ func (c *DockerClient) SecretInventory(ctx context.Context) (map[string]*Existin
 		}
 	}
 
-	return secretsMap, names, nil
+	return secretsMap, nil
 }
 
 func existingVersion(ctx context.Context, secret swarm.Secret) ExistingSecretVersion {

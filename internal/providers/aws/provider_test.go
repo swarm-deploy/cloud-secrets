@@ -7,7 +7,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
@@ -38,27 +37,17 @@ func testEntry(name, tag string) types.SecretListEntry {
 	return entry
 }
 
-func testGet(entry types.SecretListEntry, value string) *secretsmanager.GetSecretValueOutput {
-	return &secretsmanager.GetSecretValueOutput{
-		Name: entry.Name, ARN: entry.ARN, VersionId: sdk.String(testVersion),
-		VersionStages: []string{current}, SecretString: sdk.String(value),
-	}
+func testGet(value string) *secretsmanager.GetSecretValueOutput {
+	return &secretsmanager.GetSecretValueOutput{SecretString: sdk.String(value)}
 }
 
-func testDescribe(entry types.SecretListEntry) *secretsmanager.DescribeSecretOutput {
-	return &secretsmanager.DescribeSecretOutput{
-		Name: entry.Name, ARN: entry.ARN, Description: entry.Description,
-		VersionIdsToStages: entry.SecretVersionsToStages, Tags: entry.Tags, DeletedDate: entry.DeletedDate,
-	}
-}
-
-func testProvider(t *testing.T, now func() time.Time) (*Provider, *MockClient) {
+func testProvider(t *testing.T) (*Provider, *MockClient) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	client := NewMockClient(ctrl)
 
 	cfg := Config{Region: testRegion, SecretPrefix: "production/", SecretOmitPrefix: true, FolderDelimiter: secretname.FolderDelimiterDash}
-	return newProviderWithClient(cfg, client, now), client
+	return newProviderWithClient(cfg, client), client
 }
 
 func TestCreateAndListPaths(t *testing.T) {
@@ -76,7 +65,7 @@ func TestCreateAndListPaths(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			provider, client := testProvider(t, time.Now)
+			provider, client := testProvider(t)
 			provider.cfg.SecretPrefix, provider.cfg.SecretOmitPrefix = tt.prefix, tt.omit
 			provider.cfg.FolderDelimiter = secretname.FolderDelimiterUnderscore
 			entry := testEntry(tt.full, "")
@@ -86,9 +75,7 @@ func TestCreateAndListPaths(t *testing.T) {
 			} else {
 				input.SecretString = sdk.String(string(tt.value))
 			}
-			client.EXPECT().CreateSecret(gomock.Any(), input).Return(&secretsmanager.CreateSecretOutput{
-				ARN: entry.ARN, Name: entry.Name, VersionId: sdk.String(testVersion),
-			}, nil)
+			client.EXPECT().CreateSecret(gomock.Any(), input).Return(&secretsmanager.CreateSecretOutput{}, nil)
 			created, err := provider.CreateSecret(t.Context(), contracts.CreateSecretRequest{
 				Path: tt.path, Description: *entry.Description, Value: tt.value,
 			})
@@ -98,7 +85,13 @@ func TestCreateAndListPaths(t *testing.T) {
 			inputList := &secretsmanager.ListSecretsInput{Filters: []types.Filter{{
 				Key: types.FilterNameStringTypeName, Values: []string{provider.cfg.prefix()},
 			}}}
-			client.EXPECT().ListSecrets(gomock.Any(), inputList).Return(&secretsmanager.ListSecretsOutput{
+			// A successful Create can precede visibility in ListSecrets.
+			client.EXPECT().ListSecrets(gomock.Any(), inputList, gomock.Any()).Return(&secretsmanager.ListSecretsOutput{}, nil)
+			before, err := provider.ListSecrets(t.Context())
+			require.NoError(t, err)
+			require.Empty(t, before)
+
+			client.EXPECT().ListSecrets(gomock.Any(), inputList, gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
 				SecretList: []types.SecretListEntry{testEntry("production-other/db", ""), entry},
 			}, nil)
 			listCtx, cancel := context.WithCancel(t.Context())
@@ -113,7 +106,7 @@ func TestCreateAndListPaths(t *testing.T) {
 			name, err := provider.cfg.dockerName(secret.Path)
 			require.NoError(t, err)
 			assert.Equal(t, tt.docker, name)
-			out := testGet(entry, string(tt.value))
+			out := testGet(string(tt.value))
 			if input.SecretBinary != nil {
 				out.SecretString, out.SecretBinary = nil, tt.value
 			}
@@ -121,7 +114,7 @@ func TestCreateAndListPaths(t *testing.T) {
 			value, err := secret.GetPayload(t.Context())
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(tt.value, value))
-			assert.Empty(t, provider.pending)
+			assert.Equal(t, testVersion, secret.VersionID)
 		})
 	}
 }
@@ -143,7 +136,7 @@ func TestInvalidCreate(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p, _ := testProvider(t, time.Now)
+			p, _ := testProvider(t)
 			_, err := p.CreateSecret(t.Context(), tt.req)
 			require.ErrorIs(t, err, contracts.ErrInvalidCreateRequest)
 		})
@@ -166,16 +159,13 @@ func TestAWSCreateError(t *testing.T) {
 
 func TestInvalidAWSListing(t *testing.T) {
 	t.Parallel()
-	absent := testEntry(testName, "")
-	absent.SecretVersionsToStages[testVersion] = []string{"AWSPENDING"}
-	ambiguous := testEntry(testName, "")
-	ambiguous.SecretVersionsToStages[strings.Repeat("x", 32)] = []string{current}
+	missingARN := testEntry(testName, "")
+	missingARN.ARN = nil
 	for _, tt := range []struct {
 		name    string
 		entries []types.SecretListEntry
 	}{
-		{"missing current", []types.SecretListEntry{absent}},
-		{"two current", []types.SecretListEntry{ambiguous}},
+		{"missing ARN", []types.SecretListEntry{missingARN}},
 		{"duplicate", []types.SecretListEntry{testEntry(testName, ""), testEntry(testName, "")}},
 		{"field collides with ordinary", []types.SecretListEntry{testEntry(testName, "password"), testEntry(testName+"-password", "")}},
 		{"delimiter collision", []types.SecretListEntry{testEntry(testName+"/db", ""), testEntry(testName+"-db", "")}},
@@ -184,8 +174,8 @@ func TestInvalidAWSListing(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			p, client := testProvider(t, time.Now)
-			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: tt.entries}, nil)
+			p, client := testProvider(t)
+			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: tt.entries}, nil)
 			result, err := p.ListSecrets(t.Context())
 			require.Error(t, err)
 			assert.Nil(t, result)
@@ -193,35 +183,40 @@ func TestInvalidAWSListing(t *testing.T) {
 	}
 }
 
-func TestGetRejectsInconsistentVersion(t *testing.T) {
+func TestListSkipsSecretsWithoutCurrentVersion(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct {
-		name   string
-		change func(*secretsmanager.GetSecretValueOutput)
-	}{
-		{"version", func(out *secretsmanager.GetSecretValueOutput) { out.VersionId = sdk.String(strings.Repeat("x", 32)) }},
-		{"stage", func(out *secretsmanager.GetSecretValueOutput) { out.VersionStages = []string{"AWSPENDING"} }},
-		{"arn", func(out *secretsmanager.GetSecretValueOutput) { out.ARN = sdk.String("other") }},
-		{"both payloads", func(out *secretsmanager.GetSecretValueOutput) { out.SecretBinary = []byte("bytes") }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			p, client := testProvider(t, time.Now)
-			entry := testEntry(testName, "")
-			out := testGet(entry, "synthetic private data")
-			tt.change(out)
-			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{SecretList: []types.SecretListEntry{entry}}, nil)
-			client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(out, nil)
-			list, err := p.ListSecrets(t.Context())
-			require.NoError(t, err)
-			value, err := list["postgres"].GetPayload(t.Context())
-			require.Error(t, err)
-			assert.Nil(t, value)
-			assert.NotContains(t, err.Error(), "synthetic private data")
-			raw, err := json.Marshal(list)
-			require.NoError(t, err)
-			assert.NotContains(t, string(raw), "GetPayload")
-			assert.NotContains(t, string(raw), *entry.ARN)
-		})
-	}
+	p, client := testProvider(t)
+	empty := testEntry("production/empty", "")
+	empty.SecretVersionsToStages = nil
+	pending := testEntry("production/pending", "@all")
+	pending.SecretVersionsToStages[testVersion] = []string{"AWSPENDING"}
+	nested := testEntry("production/production/db", "")
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+		SecretList: []types.SecretListEntry{empty, pending, nested},
+	}, nil)
+	list, err := p.ListSecrets(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, testVersion, list["production/db"].VersionID)
+}
+
+func TestGetRequiresPayload(t *testing.T) {
+	t.Parallel()
+	p, client := testProvider(t)
+	entry := testEntry(testName, "")
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+		SecretList: []types.SecretListEntry{entry},
+	}, nil)
+	client.EXPECT().GetSecretValue(gomock.Any(), &secretsmanager.GetSecretValueInput{
+		SecretId: entry.ARN, VersionId: sdk.String(testVersion), VersionStage: sdk.String(current),
+	}).Return(&secretsmanager.GetSecretValueOutput{}, nil)
+	list, err := p.ListSecrets(t.Context())
+	require.NoError(t, err)
+	value, err := list["postgres"].GetPayload(t.Context())
+	require.Error(t, err)
+	assert.Nil(t, value)
+	raw, err := json.Marshal(list)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "GetPayload")
+	assert.NotContains(t, string(raw), *entry.ARN)
 }

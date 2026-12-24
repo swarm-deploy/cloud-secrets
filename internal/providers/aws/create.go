@@ -17,7 +17,7 @@ const (
 	maxValueLength       = 65536
 )
 
-// CreateSecret only writes to AWS. The following Sync reconciles the new object.
+// CreateSecret only writes to AWS. Sync picks up the secret once AWS lists it.
 func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretRequest) (contracts.Secret, error) {
 	name, err := p.cfg.createName(req.Path)
 	if err != nil {
@@ -36,21 +36,11 @@ func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretR
 	} else {
 		input.SecretBinary = req.Value
 	}
-	out, err := p.client.CreateSecret(ctx, input)
+	_, err = p.client.CreateSecret(ctx, input)
 	if err != nil {
 		return contracts.Secret{}, createError(err)
 	}
-	if out == nil || aws.ToString(out.Name) != name {
-		return contracts.Secret{}, errors.New("AWS CreateSecret returned inconsistent metadata")
-	}
-	id := sourceID{arn: aws.ToString(out.ARN), version: aws.ToString(out.VersionId)}
-	if err = p.validateSource(name, id); err != nil {
-		return contracts.Secret{}, err
-	}
-	p.mu.Lock()
-	p.pending[name] = pendingCreate{sourceID: id, expires: p.now().Add(visibilityWindow)}
-	p.mu.Unlock()
-	return contracts.Secret{Path: req.Path, FullPath: name, VersionID: id.version, Description: req.Description}, nil
+	return contracts.Secret{Path: req.Path, FullPath: name, Description: req.Description}, nil
 }
 
 func createError(err error) error {
