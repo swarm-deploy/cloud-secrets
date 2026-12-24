@@ -205,6 +205,79 @@ func TestSyncReadsEachDocumentWhenNeeded(t *testing.T) {
 	require.Equal(t, 1, result.Created)
 }
 
+func TestSyncFieldCaseChange(t *testing.T) {
+	t.Parallel()
+	const oldName, newName = "postgres-password", "postgres-Password"
+	for _, tc := range []struct {
+		name, tag, previousVersion, document string
+	}{
+		{"renamed key", "@all", "previous", `{"Password":"new"}`},
+		{"tag change within a version", "Password", testVersion, `{"password":"old","Password":"new"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, client := testProvider(t)
+			docker := engine.NewMockClient(gomock.NewController(t))
+			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_case"})
+			s := syncer.NewSynchronizer(docker, p, group.Secrets, true, p.cfg.FolderDelimiter)
+			client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).
+				Return(&secretsmanager.ListSecretsOutput{SecretList: []types.SecretListEntry{testEntry(testName, tc.tag)}}, nil)
+			client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(tc.document), nil)
+
+			parent := func(id, name, version string) *engine.ExistingSecret {
+				return &engine.ExistingSecret{ID: id, Path: name, ExternalPath: testName, Managed: true,
+					Versions: []engine.ExistingSecretVersion{{
+						ID: id, Name: name, LogicalPath: name, ExternalPath: testName, ExternalID: version, Managed: true,
+					}}}
+			}
+			service := func(name, id string) swarm.Service {
+				svc := swarm.Service{ID: "api"}
+				svc.Spec.TaskTemplate.ContainerSpec = &swarm.ContainerSpec{Secrets: []*swarm.SecretReference{
+					engine.NewSecretRef("password", name, id),
+				}}
+				return svc
+			}
+			old := parent("old", oldName, tc.previousVersion)
+			restored := parent("restored", newName, testVersion)
+			staged := engine.CreatedSecretVersion{ID: "staged", Name: newName + "-" + testVersion}
+			rotated := *restored
+			rotated.Versions = append(rotated.Versions, engine.ExistingSecretVersion{
+				ID: staged.ID, Name: staged.Name, LogicalPath: newName, ExternalID: testVersion, ExternalPath: testName, Managed: true,
+			})
+			state := func(secret *engine.ExistingSecret, services ...swarm.Service) {
+				docker.EXPECT().ListServices(gomock.Any()).Return(services, nil)
+				docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{oldName: secret}, nil)
+			}
+			state(old, service(oldName, old.ID))
+			state(&rotated, service(staged.Name, staged.ID))
+			state(&rotated, service(staged.Name, staged.ID))
+			state(restored)
+			labels := map[string]string{"type": "secret"}
+			source := *old
+			source.Path = newName
+			gomock.InOrder(
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), source, engine.CreatingSecretVersion{
+					Path: staged.Name, ExternalID: testVersion, Value: []byte("new"), Description: "description", Labels: labels,
+				}).Return(staged, nil),
+				docker.EXPECT().UpdateService(gomock.Any(), service(staged.Name, staged.ID)),
+				docker.EXPECT().RemoveSecret(gomock.Any(), old.ID),
+				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
+					Path: newName, ExternalPath: testName, ExternalVersionID: testVersion,
+					Value: []byte("new"), Description: "description", Labels: labels,
+				}),
+				docker.EXPECT().UpdateService(gomock.Any(), service(newName, restored.ID)),
+				docker.EXPECT().RemoveSecret(gomock.Any(), staged.ID),
+			)
+			result, err := s.Sync(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, syncer.Result{Updated: 1, RemovedSecrets: 1}, result)
+			result, err = s.Sync(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, syncer.Result{Skipped: 1, RemovedSecretVersions: 1}, result)
+		})
+	}
+}
+
 func TestSyncCleanupOnFirstListing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

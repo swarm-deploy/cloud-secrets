@@ -50,7 +50,8 @@ func TestCertificateRotation(t *testing.T) {
 				Versions: []engine.ExistingSecretVersion{{
 					ID: "old", Type: "certificate", ExternalID: "cert-id-1", ExternalPath: oldPath, Managed: true,
 				}}}
-			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
+			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName,
+				LogicalPath: path, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
 			if tt.resume {
 				staged.Name = "084b93db-c007-4801-901b-8227d44f357c"
 				parent.Versions = append(parent.Versions, staged)
@@ -179,9 +180,9 @@ func TestSecretTypeChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			provider := contracts.NewMockProvider(gomock.NewController(t))
-			path := "certs/web"
+			path, name := "certs/Web", "certs-Web"
 			if tt.incoming == "certificate" {
-				path = "certs-web"
+				path, name = "certs-web", "certs-web"
 			}
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
 				path: {Path: path, Labels: map[string]string{"type": tt.incoming}},
@@ -192,7 +193,7 @@ func TestSecretTypeChange(t *testing.T) {
 			}}
 			err := s.loadExternalState(t.Context(), payload)
 			if tt.wantErr {
-				require.ErrorContains(t, err, "certs-web")
+				require.ErrorContains(t, err, name)
 				assert.ErrorContains(t, err, "type")
 				assert.Nil(t, payload.externalSecrets)
 				return

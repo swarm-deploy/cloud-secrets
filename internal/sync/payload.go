@@ -134,7 +134,8 @@ func (p *syncPayload) externalSecretPaths(
 	paths := make(map[string]struct{})
 
 	for _, secret := range p.externalSecrets {
-		paths[strings.ReplaceAll(secret.Path, "/", string(folderDelimiter))] = struct{}{}
+		name := strings.ReplaceAll(secret.Path, "/", string(folderDelimiter))
+		paths[strings.ToLower(name)] = struct{}{}
 	}
 
 	return paths

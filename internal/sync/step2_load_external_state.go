@@ -29,7 +29,7 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 		}
 		paths[path] = source
 
-		existing := payload.swarmSecretsMap[name]
+		existing := payload.swarmSecretsMap[path]
 		if existing == nil {
 			continue
 		}

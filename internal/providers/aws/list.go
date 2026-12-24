@@ -66,19 +66,19 @@ func (p *Provider) addPage(ctx context.Context, sources map[string]source, entri
 		if id.arn == "" {
 			return fmt.Errorf("AWS secret %q has no ARN", name)
 		}
+		path := p.cfg.logicalName(name)
+		docker := p.cfg.dockerName(path)
+		validName := validDockerName
+		if slices.ContainsFunc(entry.Tags, func(tag types.Tag) bool { return aws.ToString(tag.Key) == extractTag }) {
+			validName = validDockerPrefix
+		}
+		if !validSegments(name) || !validName(docker) {
+			slog.WarnContext(ctx, "Skipping AWS secret with unsupported name", "aws.name", name, "docker.name", docker)
+			continue
+		}
 		selected, err := parseSelection(entry.Tags)
 		if err != nil {
 			return fmt.Errorf("AWS secret %q: %w", name, err)
-		}
-		path := p.cfg.logicalName(name)
-		docker := p.cfg.dockerName(path)
-		valid := validDockerName(docker)
-		if selected.all || selected.fields != nil {
-			valid = validDockerPrefix(docker)
-		}
-		if !validSegments(name) || !valid {
-			slog.WarnContext(ctx, "Skipping AWS secret with unsupported name", "aws.name", name, "docker.name", docker)
-			continue
 		}
 		sources[name] = source{
 			sourceID: id, name: name, path: path,

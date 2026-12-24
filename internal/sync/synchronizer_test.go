@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/moby/moby/api/types/swarm"
@@ -76,7 +77,7 @@ func TestSynchronizer_Sync(t *testing.T) {
 				docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
 					name: {ID: "old", Path: name, Managed: true, Versions: []engine.ExistingSecretVersion{
 						{ID: "old", Name: name, Managed: true, ExternalID: "1"},
-						{ID: "staged", Name: name + "-2", Managed: true, ExternalID: "2"},
+						{ID: "staged", Name: name + "-2", LogicalPath: name, Managed: true, ExternalID: "2"},
 					}},
 				}, nil)
 				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("value"), nil }
@@ -748,6 +749,7 @@ func TestVaultNameCollisionReportsBothPaths(t *testing.T) {
 func TestStagedVersionIndex(t *testing.T) {
 	t.Parallel()
 	const path = "prod/db/password"
+	const name = "prod-db-password"
 	for _, tt := range []struct {
 		name, parentPath, stagedPath string
 		legacy                       bool
@@ -767,9 +769,47 @@ func TestStagedVersionIndex(t *testing.T) {
 			s := Synchronizer{secretProvider: provider}
 			parent := &engine.ExistingSecret{ID: "parent", ExternalPath: tt.parentPath, Versions: []engine.ExistingSecretVersion{
 				{ID: "parent", Managed: true, ExternalID: "2", ExternalPath: tt.parentPath},
-				{ID: "staged", Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
+				{ID: "staged", LogicalPath: name, Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
 			}}
-			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}))
+			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}, name))
+		})
+	}
+}
+
+func TestResumeFieldCaseChange(t *testing.T) {
+	t.Parallel()
+	const oldName, newName = "db-password", "db-Password"
+	for _, stagedName := range []string{oldName, newName} {
+		t.Run(stagedName, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			docker := engine.NewMockClient(ctrl)
+			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "case_change"})
+			s := NewSynchronizer(docker, contracts.NewMockProvider(ctrl), group.Secrets, false, secretname.FolderDelimiterDash)
+			staged := engine.ExistingSecretVersion{
+				ID: "staged", Name: stagedName + "-v2", LogicalPath: stagedName,
+				ExternalPath: "db", ExternalID: "v2", Managed: true,
+			}
+			parent := &engine.ExistingSecret{ID: "old", Path: oldName, Managed: true,
+				Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "v1"}, staged}}
+			wantRemoved := parent.Versions[:1]
+			if stagedName == oldName {
+				wantRemoved = parent.Versions
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ context.Context, source engine.ExistingSecret, version engine.CreatingSecretVersion) (
+						engine.CreatedSecretVersion, error,
+					) {
+						require.Equal(t, newName, source.Path)
+						require.False(t, strings.EqualFold(staged.Name, version.Path))
+						require.Equal(t, []byte("new"), version.Value)
+						return engine.CreatedSecretVersion{ID: "new", Name: version.Path}, nil
+					})
+			}
+			secret := contracts.Secret{Path: newName, FullPath: "db", VersionID: "v2"}
+			payload := &syncPayload{}
+			require.NoError(t, s.createUpdatedSecretVersion(t.Context(), payload, secret, parent, newName, []byte("new")))
+			require.Len(t, payload.pendingVersionRemovals, 1)
+			assert.Equal(t, wantRemoved, payload.pendingVersionRemovals[0].Secret.Versions)
 		})
 	}
 }
