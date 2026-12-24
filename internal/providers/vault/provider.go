@@ -96,10 +96,10 @@ func (p *Provider) CreateSecret(ctx context.Context, req contracts.CreateSecretR
 	return contracts.Secret{Path: path}, nil
 }
 
-func (p *Provider) GetSecretPayload(ctx context.Context, ref contracts.Secret) ([]byte, error) {
-	sp, err := parseSecretPath(ref.Path)
+func (p *Provider) getPayload(ctx context.Context, path string) ([]byte, error) {
+	sp, err := parseSecretPath(path)
 	if err != nil {
-		return nil, fmt.Errorf("invalid secret path %q: %w", ref.Path, err)
+		return nil, fmt.Errorf("invalid secret path %q: %w", path, err)
 	}
 
 	secret, err := p.client.GetSecret(ctx, sp.Path, sp.Key)
@@ -153,6 +153,9 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 
 				secretPath := joinPath(fullPath, keyName)
 				secrets[secretPath] = contracts.Secret{
+					GetPayload: func(ctx context.Context) ([]byte, error) {
+						return p.getPayload(ctx, secretPath)
+					},
 					Path:      secretPath,
 					FullPath:  secretPath,
 					Labels:    secretlabels.Metadata{Type: secretlabels.TypeSecret}.Labels(),

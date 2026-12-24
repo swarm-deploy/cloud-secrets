@@ -97,12 +97,16 @@ func (p *certificateProvider) loadCertificate(
 		if !leaf.NotAfter.After(now) || leaf.NotBefore.After(now) {
 			continue
 		}
-		return mapCertificate(certificate, version, leaf), nil
+		secret := mapCertificate(certificate, version, leaf)
+		secret.GetPayload = func(ctx context.Context) ([]byte, error) {
+			return p.getPayload(ctx, secret)
+		}
+		return secret, nil
 	}
 	return contracts.Secret{}, nil
 }
 
-func (p *certificateProvider) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
+func (p *certificateProvider) getPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
 	id, ok := strings.CutPrefix(secret.FullPath, certificateSource)
 	if !ok || id == "" {
 		return nil, errors.New("missing certificate ID")

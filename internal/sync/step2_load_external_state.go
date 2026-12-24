@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
+
 	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 )
 
@@ -19,9 +21,10 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 	}
 
 	// Swarm compares secret names case-insensitively. Preserve the original paths for diagnostics.
+	policy, checkOwnership := s.secretProvider.(contracts.ReconciliationPolicy)
 	paths := make(map[string]string, len(externalSecrets))
 	for _, secret := range externalSecrets {
-		name := s.prepareSecretPath(secret.Path)
+		name := s.prepareSecretPath(secret.LogicalPath())
 		path := strings.ToLower(name)
 		source := cmp.Or(secret.FullPath, secret.Path)
 		if previous, exists := paths[path]; exists {
@@ -32,6 +35,11 @@ func (s *Synchronizer) loadExternalState(ctx context.Context, payload *syncPaylo
 		existing := payload.swarmSecretsMap[name]
 		if existing == nil {
 			continue
+		}
+		if checkOwnership {
+			if err = policy.ValidateExisting(secret, existing); err != nil {
+				return fmt.Errorf("validate ownership of Docker secret %q: %w", name, err)
+			}
 		}
 		// Older secrets have no type label. Treat them as ordinary secrets.
 		incoming := cmp.Or(secret.Labels[secretlabels.TypeLabel], string(secretlabels.TypeSecret))

@@ -15,7 +15,6 @@ import (
 	"github.com/swarm-deploy/cloud-secrets/internal/grpcx"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru/certificateapi"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
-	secretlabels "github.com/swarm-deploy/cloud-secrets/pkg/secret-labels"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -120,16 +119,6 @@ func (p *Provider) ListSecrets(ctx context.Context) (map[string]contracts.Secret
 		secrets[secret.Path] = secret
 	}
 	return secrets, nil
-}
-
-func (p *Provider) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
-	if secretlabels.Type(secret.Labels[secretlabels.TypeLabel]) == secretlabels.TypeCertificate {
-		if p.certificates == nil {
-			return nil, errCertificateManagerDisabled
-		}
-		return p.certificates.GetSecretPayload(ctx, secret)
-	}
-	return p.secrets.GetSecretPayload(ctx, secret.Path)
 }
 
 func (p *Provider) Definition() contracts.ProviderDefinition {

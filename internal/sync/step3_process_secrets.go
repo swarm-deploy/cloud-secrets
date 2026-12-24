@@ -16,8 +16,25 @@ import (
 const stepProcessSecrets = "process_secrets"
 
 func (s *Synchronizer) processExternalSecrets(ctx context.Context, payload *syncPayload) error {
+	// Providers with ownership checks validate every changed document before the
+	// first write. Unchanged versions never need their payloads loaded.
+	var preloaded map[string][]byte
+	if _, ok := s.secretProvider.(contracts.ReconciliationPolicy); ok {
+		preloaded = make(map[string][]byte)
+		for _, secret := range payload.externalSecrets {
+			existing := payload.swarmSecretsMap[s.prepareSecretPath(secret.LogicalPath())]
+			if s.isCurrent(existing, secret) {
+				continue
+			}
+			value, err := secret.GetPayload(ctx)
+			if err != nil {
+				return fmt.Errorf("get payload of secret %q: %w", secret.Path, err)
+			}
+			preloaded[secret.Path] = value
+		}
+	}
 	for _, externalSecret := range payload.externalSecrets {
-		err := s.processExternalSecret(ctx, payload, externalSecret)
+		err := s.processExternalSecret(ctx, payload, externalSecret, preloaded)
 		if err != nil {
 			return err
 		}
@@ -34,18 +51,11 @@ func (s *Synchronizer) processExternalSecret(
 	ctx context.Context,
 	payload *syncPayload,
 	externalSecret contracts.Secret,
+	preloaded map[string][]byte,
 ) error {
-	fixedSecretPath := s.prepareSecretPath(externalSecret.Path)
-
-	swarmSecret, alreadyExists := payload.swarmSecretsMap[fixedSecretPath]
-	if !alreadyExists {
-		return s.createMissingSecret(ctx, &payload.result, externalSecret, fixedSecretPath)
-	}
-
-	// A newer temporary version may be left behind by an interrupted rotation.
-	if slices.ContainsFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
-		return v.ID == swarmSecret.ID && v.ExternalID == externalSecret.VersionID
-	}) {
+	fixedSecretPath := s.prepareSecretPath(externalSecret.LogicalPath())
+	swarmSecret := payload.swarmSecretsMap[fixedSecretPath]
+	if s.isCurrent(swarmSecret, externalSecret) {
 		payload.enqueueServiceUpdates(swarmSecret, engine.CreatedSecretVersion{ID: swarmSecret.ID, Name: swarmSecret.Path})
 
 		if swarmSecret.Managed && len(swarmSecret.Versions) > 1 {
@@ -59,7 +69,24 @@ func (s *Synchronizer) processExternalSecret(
 		return nil
 	}
 
-	return s.createUpdatedSecretVersion(ctx, payload, externalSecret, swarmSecret)
+	value, loaded := preloaded[externalSecret.Path]
+	if !loaded {
+		var err error
+		value, err = externalSecret.GetPayload(ctx)
+		if err != nil {
+			return fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
+		}
+	}
+	if swarmSecret == nil {
+		return s.createMissingSecret(ctx, &payload.result, externalSecret, fixedSecretPath, value)
+	}
+	return s.createUpdatedSecretVersion(ctx, payload, externalSecret, swarmSecret, value)
+}
+
+func (s *Synchronizer) isCurrent(existing *engine.ExistingSecret, secret contracts.Secret) bool {
+	return existing != nil && slices.ContainsFunc(existing.Versions, func(v engine.ExistingSecretVersion) bool {
+		return v.ID == existing.ID && v.ExternalID == secret.VersionID && s.sameSource(secret, v)
+	})
 }
 
 func (s *Synchronizer) createMissingSecret(
@@ -67,16 +94,12 @@ func (s *Synchronizer) createMissingSecret(
 	result *Result,
 	externalSecret contracts.Secret,
 	fixedSecretPath string,
+	value []byte,
 ) error {
-	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret)
-	if err != nil {
-		return fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
-	}
-
-	err = s.engine.CreateSecret(ctx, engine.CreatingSecret{
+	err := s.engine.CreateSecret(ctx, engine.CreatingSecret{
 		Labels:            externalSecret.Labels,
 		Path:              fixedSecretPath,
-		Value:             payload,
+		Value:             value,
 		Description:       externalSecret.Description,
 		ExternalPath:      externalSecret.FullPath,
 		ExternalVersionID: externalSecret.VersionID,
@@ -96,12 +119,10 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 	payload *syncPayload,
 	externalSecret contracts.Secret,
 	swarmSecret *engine.ExistingSecret,
+	value []byte,
 ) error {
-	secretPayload, err := s.getUpdatedSecretPayload(ctx, externalSecret)
-	if err != nil {
-		return err
-	}
-
+	secretPayload := s.updatedSecretVersion(externalSecret, value)
+	var err error
 	var target engine.CreatedSecretVersion
 	obsolete := *swarmSecret
 	staged := s.stagedVersionIndex(swarmSecret, externalSecret)
@@ -140,12 +161,17 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 	return nil
 }
 
+func (s *Synchronizer) sameSource(secret contracts.Secret, version engine.ExistingSecretVersion) bool {
+	policy, ok := s.secretProvider.(contracts.ReconciliationPolicy)
+	return !ok || policy.SameSource(secret, version)
+}
+
 func (s *Synchronizer) stagedVersionIndex(parent *engine.ExistingSecret, secret contracts.Secret) int {
 	return slices.IndexFunc(parent.Versions, func(v engine.ExistingSecretVersion) bool {
 		if !v.Managed || v.ID == parent.ID || v.ExternalID != secret.VersionID {
 			return false
 		}
-		if v.ExternalPath == secret.FullPath {
+		if v.ExternalPath == secret.FullPath && s.sameSource(secret, v) {
 			return true
 		}
 		// Before the upgrade, Vault omitted the path on both the parent and its temporary version.
@@ -153,26 +179,23 @@ func (s *Synchronizer) stagedVersionIndex(parent *engine.ExistingSecret, secret 
 	})
 }
 
-func (s *Synchronizer) getUpdatedSecretPayload(
-	ctx context.Context,
-	externalSecret contracts.Secret,
-) (engine.CreatingSecretVersion, error) {
-	payload, err := s.secretProvider.GetSecretPayload(ctx, externalSecret)
-	if err != nil {
-		return engine.CreatingSecretVersion{}, fmt.Errorf("get payload of secret %q: %w", externalSecret.Path, err)
-	}
-
+func (s *Synchronizer) updatedSecretVersion(
+	externalSecret contracts.Secret, value []byte,
+) engine.CreatingSecretVersion {
 	return engine.CreatingSecretVersion{
 		Labels:      externalSecret.Labels,
-		Path:        secretname.Generate(externalSecret.Path, s.folderDelimiter, externalSecret.VersionID),
+		Path:        secretname.Generate(externalSecret.LogicalPath(), s.folderDelimiter, externalSecret.VersionID),
 		Description: externalSecret.Description,
 		ExternalID:  externalSecret.VersionID,
-		Value:       payload,
-	}, nil
+		Value:       value,
+	}
 }
 
 func (p *syncPayload) enqueueServiceUpdates(secret *engine.ExistingSecret, target engine.CreatedSecretVersion) {
 	for _, service := range p.services {
+		if service.Spec.TaskTemplate.ContainerSpec == nil {
+			continue
+		}
 		task := p.pendingServiceUpdates[service.ID]
 		for _, ref := range service.Spec.TaskTemplate.ContainerSpec.Secrets {
 			if ref.SecretID == target.ID || !secretReferenceUsesManagedSecret(ref, secret) {

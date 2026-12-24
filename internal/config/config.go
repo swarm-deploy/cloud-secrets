@@ -6,12 +6,15 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/swarm-deploy/cloud-secrets/internal/providers/aws"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/vault"
 	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
 type Config struct {
+	// AWS configures Secrets Manager for CS_PROVIDER=aws.
+	AWS     *aws.Config
 	CloudRu *cloudru.Config `envPrefix:"CLOUDRU_"`
 	Vault   *vault.Config   `envPrefix:"VAULT_"`
 

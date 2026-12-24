@@ -6,6 +6,7 @@ import (
 
 	"github.com/swarm-deploy/cloud-secrets/internal/config"
 	"github.com/swarm-deploy/cloud-secrets/internal/metrics"
+	"github.com/swarm-deploy/cloud-secrets/internal/providers/aws"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/vault"
@@ -19,6 +20,12 @@ func Create(
 	var provider contracts.Provider
 
 	switch cfg.CloudSecrets.Provider {
+	case config.ProviderNameAWS:
+		p, err := aws.NewProvider(ctx, *cfg.AWS)
+		if err != nil {
+			return nil, err
+		}
+		provider = p
 	case config.ProviderNameCloudRU:
 		p, err := cloudru.NewProvider(ctx, *cfg.CloudRu)
 		if err != nil {
@@ -35,10 +42,11 @@ func Create(
 		provider = p
 	default:
 		return nil, fmt.Errorf(
-			"unsupported secrets provider %q, supported values: %q, %q",
+			"unsupported secrets provider %q, supported values: %q, %q, %q",
 			cfg.CloudSecrets.Provider,
 			config.ProviderNameCloudRU,
 			config.ProviderNameVault,
+			config.ProviderNameAWS,
 		)
 	}
 

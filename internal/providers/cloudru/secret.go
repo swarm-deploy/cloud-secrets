@@ -112,7 +112,7 @@ func (p *secretProvider) secretWebURL(path string) string {
 	return managerURL.String()
 }
 
-func (p *secretProvider) GetSecretPayload(ctx context.Context, key string) ([]byte, error) {
+func (p *secretProvider) getPayload(ctx context.Context, key string) ([]byte, error) {
 	resp, err := p.secretService.Access(ctx, &v2.AccessSecretRequest{
 		Path:      p.resolveSecretPath(key),
 		ProjectId: p.cfg.ProjectID,
@@ -203,6 +203,9 @@ func (p *secretProvider) mapSecret(secret *v2.Secret) (contracts.Secret, error) 
 	}
 
 	return contracts.Secret{
+		GetPayload: func(ctx context.Context) ([]byte, error) {
+			return p.getPayload(ctx, scopedPath)
+		},
 		Path:        scopedPath,
 		FullPath:    secret.Path,
 		VersionID:   *versionID,

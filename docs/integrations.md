@@ -50,12 +50,14 @@ message CreateSecretResponse {
 
 The response summarizes created, updated, removed, and unchanged logical secrets. Removed historical secret versions are not included in `removed`.
 
-`Secrets.Create` creates a secret only in the configured external provider. It does not run synchronization and does not mutate Docker Swarm. `path` is relative to the provider's configured synchronization scope, `value` is passed as the secret payload, and the response contains the accepted normalized path. `manager_url` is returned when the provider exposes a direct management UI link for the created secret. Invalid provider-specific fields return `INVALID_ARGUMENT`; an existing secret or Vault key returns `ALREADY_EXISTS`.
+`Secrets.Create` creates a secret only in the configured external provider. It does not run synchronization and does not mutate Docker Swarm. `path` is relative to the provider's configured synchronization scope when prefix omission is enabled, `value` is passed as the secret payload, and the response contains the accepted normalized path. `manager_url` is returned when the provider exposes a direct management UI link for the created secret. Invalid provider-specific fields return `INVALID_ARGUMENT`; an existing secret or Vault key returns `ALREADY_EXISTS`.
 
 Provider behavior differs:
 
 - HashiCorp Vault KV v2 interprets `path` as the KV document path and requires `key` as the key inside that document. Creation preserves other keys and uses KV v2 check-and-set writes to avoid losing concurrent changes. A key that already exists is not replaced. `description` must be empty because Vault KV v2 has no equivalent first-class secret description. Values are stored as text without implicit base64 conversion, so invalid UTF-8 payloads are rejected.
 - Cloud.ru Secret Manager interprets `path` as the logical secret path, requires `key` to be empty, and persists the optional `description`. When `CLOUDRU_ROOT_FOLDER_OMIT_PREFIX=true`, the configured root is added for the provider request and omitted from the returned logical path. When it is `false`, the request path must include the configured root. Paths outside the configured scope or containing traversal segments are rejected. Existing provider defaults, including the managed KMS key, are retained. Parent folders must already exist when required by Cloud.ru.
+
+- [AWS Secrets Manager](./usage_aws.md) requires an empty `key` and accepts an optional `description`. With `AWS_SECRET_OMIT_PREFIX=true`, pass `postgres` for `production/postgres`. With omission disabled, pass `production/postgres`. UTF-8 bytes use `SecretString` and other bytes use `SecretBinary`. A conflicting AWS resource state returns `ABORTED`.
 
 The intended integration is an explicit two-step flow:
 
@@ -65,6 +67,8 @@ swarm-deploy -> Controller.Sync -> Docker Swarm
 ```
 
 This separation lets the caller distinguish a successful external create from a later synchronization failure.
+
+AWS can delay listing a new secret. For five minutes the provider retains its name, ARN and version in memory. If the list is stale, `Sync` checks the object directly with `DescribeSecret` and reads the confirmed current version. When the object is still unavailable, `Sync` returns an error. Retry only `Controller.Sync` after a short delay. After a restart the regular listing picks up the object once AWS exposes it.
 
 The gRPC listener does not add authentication, authorization, or TLS. It is intended for the existing internal integration model on a shared Swarm overlay network. User-facing access remains protected by `swarm-deploy` BasicAuth or its configured proxy. Do not publish this listener directly to untrusted networks.
 

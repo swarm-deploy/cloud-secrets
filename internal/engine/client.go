@@ -76,6 +76,8 @@ type ExistingSecret struct {
 }
 
 type ExistingSecretVersion struct {
+	// Labels contains the physical secret's ownership metadata.
+	Labels map[string]string `json:"-"`
 	// Type identifies the payload kind recorded on this Docker secret.
 	Type string
 	// ID identifies the Docker secret.

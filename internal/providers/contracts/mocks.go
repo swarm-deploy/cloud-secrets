@@ -69,21 +69,6 @@ func (mr *MockProviderMockRecorder) Definition() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Definition", reflect.TypeOf((*MockProvider)(nil).Definition))
 }
 
-// GetSecretPayload mocks base method.
-func (m *MockProvider) GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetSecretPayload", ctx, secret)
-	ret0, _ := ret[0].([]byte)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetSecretPayload indicates an expected call of GetSecretPayload.
-func (mr *MockProviderMockRecorder) GetSecretPayload(ctx, secret any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSecretPayload", reflect.TypeOf((*MockProvider)(nil).GetSecretPayload), ctx, secret)
-}
-
 // ListSecrets mocks base method.
 func (m *MockProvider) ListSecrets(ctx context.Context) (map[string]Secret, error) {
 	m.ctrl.T.Helper()

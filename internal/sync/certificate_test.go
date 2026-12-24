@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -63,8 +64,10 @@ func TestCertificateRotation(t *testing.T) {
 			}
 			docker.EXPECT().ListServices(gomock.Any()).Return(services, nil)
 			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &parent}, nil)
+			secret := external[path]
+			secret.GetPayload = func(context.Context) ([]byte, error) { return bundle, tt.payloadErr }
+			external[path] = secret
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
-			provider.EXPECT().GetSecretPayload(gomock.Any(), external[path]).Return(bundle, tt.payloadErr)
 			if tt.payloadErr != nil {
 				_, err := s.Sync(t.Context())
 				require.ErrorIs(t, err, tt.payloadErr)
@@ -115,8 +118,8 @@ func TestCertificateLabelsOnInitialCreation(t *testing.T) {
 	engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{}, nil)
 	engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{}, nil)
 	secret := contracts.Secret{Path: path, FullPath: "external", VersionID: "cert-id-1", Labels: labels}
+	secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("PEM"), nil }
 	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{path: secret}, nil)
-	provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("PEM"), nil)
 	engineClient.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{Path: path, ExternalPath: "external",
 		ExternalVersionID: "cert-id-1", Value: []byte("PEM"), Labels: labels}).Return(nil)
 	s := NewSynchronizer(engineClient, provider, metrics.NewGroup(metrics.CreateGroupParams{Namespace: "certificate_test"}).Secrets, false, secretname.FolderDelimiterDash)

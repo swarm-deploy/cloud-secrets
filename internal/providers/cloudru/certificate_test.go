@@ -246,7 +246,7 @@ func TestProviderCertificateSource(t *testing.T) {
 			assert.Equal(t, map[string]string{"type": "secret"}, secrets[ordinary.Path].Labels)
 			secretClient.EXPECT().Access(gomock.Any(), &v2.AccessSecretRequest{ProjectId: "project-id", Path: ordinary.Path}).
 				Return(&v2.AccessSecretResponse{Payload: wrapperspb.Bytes([]byte("ordinary"))}, nil)
-			ordinaryValue, err := p.GetSecretPayload(t.Context(), secrets[ordinary.Path])
+			ordinaryValue, err := secrets[ordinary.Path].GetPayload(t.Context())
 			require.NoError(t, err)
 			assert.Equal(t, "ordinary", string(ordinaryValue))
 			assert.Zero(t, keyRequests.Load())
@@ -257,7 +257,7 @@ func TestProviderCertificateSource(t *testing.T) {
 			assert.Len(t, secrets, 2)
 			secret := secrets["certs-web_1"]
 			require.Equal(t, "cert-id-7", secret.VersionID)
-			bundle, err := p.GetSecretPayload(t.Context(), secret)
+			bundle, err := secret.GetPayload(t.Context())
 			assert.EqualValues(t, 1, keyRequests.Load())
 			if tt.broken || tt.versionMismatch {
 				require.Error(t, err)
@@ -355,7 +355,7 @@ func TestCertificatePayloadRequiresExplicitVersion(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			p := certificateProvider{}
-			_, err := p.GetSecretPayload(t.Context(), contracts.Secret{FullPath: "certificate-manager/cert-id", VersionID: id})
+			_, err := p.getPayload(t.Context(), contracts.Secret{FullPath: "certificate-manager/cert-id", VersionID: id})
 			require.ErrorContains(t, err, "invalid certificate version ID")
 		})
 	}
