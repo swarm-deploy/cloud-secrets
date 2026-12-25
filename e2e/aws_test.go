@@ -137,30 +137,21 @@ func TestAWSLive(t *testing.T) {
 			capture := awsCapture(t, docker, name, logical, versions, &ids)
 			deadline := time.Now().Add(6 * time.Minute)
 			for {
-				values, listErr := provider.ListSecrets(ctx)
-				ready := listErr == nil
-				for suffix := range tc.expected {
-					if _, ok := values[logical+suffix]; !ok {
-						ready = false
-					}
-				}
-				if ready {
-					_, syncErr := synchronizer.Sync(ctx)
-					capture(ctx)
-					listed, listDockerErr := docker.SecretList(ctx, dock.SecretListOptions{})
-					matched := map[string]string{}
-					if listDockerErr == nil {
-						for _, item := range listed.Items {
-							for suffix := range tc.expected {
-								if item.Spec.Name == logical+suffix && item.Spec.Labels["external_path"] == name {
-									matched[suffix] = item.ID
-								}
-							}
+				// A separate ListSecrets check can see a different snapshot than Sync.
+				result, syncErr := synchronizer.Sync(ctx)
+				capture(ctx)
+				require.NoError(t, syncErr)
+				listed, listDockerErr := docker.SecretList(ctx, dock.SecretListOptions{})
+				require.NoError(t, listDockerErr)
+				matched := map[string]string{}
+				for _, item := range listed.Items {
+					for suffix := range tc.expected {
+						if item.Spec.Name == logical+suffix && item.Spec.Labels["external_path"] == name {
+							matched[suffix] = item.ID
 						}
 					}
-					require.NoError(t, listDockerErr)
-					require.NoError(t, syncErr)
-					require.Len(t, matched, len(tc.expected))
+				}
+				if len(matched) == len(tc.expected) {
 					services := map[string]string{}
 					tasksBefore := map[string]string{}
 					for suffix, value := range tc.expected {
@@ -190,7 +181,7 @@ func TestAWSLive(t *testing.T) {
 					return
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("secret did not become visible before deadline")
+					t.Fatalf("found %d/%d expected Docker secrets before deadline, last sync: %+v", len(matched), len(tc.expected), result)
 				}
 				select {
 				case <-ctx.Done():
