@@ -39,6 +39,7 @@ func awsGRPCCreate(t *testing.T, ctx context.Context, client *secretsmanager.Cli
 	group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "aws_grpc_e2e"})
 	app, err := cs.NewApplication(ctx, cfg, group)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = app.Close() })
 	server := grpc.NewServer()
 	svc := api.NewService("e2e", app.Provider(), app)
 	grpcapi.RegisterSecretsServer(server, svc)

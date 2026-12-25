@@ -116,9 +116,9 @@ func (s *Synchronizer) createUpdatedSecretVersion(
 		target = engine.CreatedSecretVersion{ID: version.ID, Name: version.Name}
 		obsolete.Versions = slices.Delete(slices.Clone(swarmSecret.Versions), staged, staged+1)
 	} else {
-		// A temporary secret for the previous key may still occupy the same name in Swarm.
+		// A version we cannot reuse may still occupy the requested name in Swarm.
 		if slices.ContainsFunc(swarmSecret.Versions, func(v engine.ExistingSecretVersion) bool {
-			return v.Name != secretPayload.Path && strings.EqualFold(v.Name, secretPayload.Path)
+			return strings.EqualFold(v.Name, secretPayload.Path)
 		}) {
 			secretPayload.Path = uuid.NewString()
 		}

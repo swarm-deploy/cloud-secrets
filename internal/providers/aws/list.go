@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/contracts"
+	"github.com/swarm-deploy/cloud-secrets/internal/secretname"
 )
 
 // ListSecrets publishes a complete, validated snapshot or an error.
@@ -68,9 +69,9 @@ func (p *Provider) addPage(ctx context.Context, sources map[string]source, entri
 		}
 		path := p.cfg.logicalName(name)
 		docker := p.cfg.dockerName(path)
-		validName := validDockerName
+		validName := secretname.Valid
 		if slices.ContainsFunc(entry.Tags, func(tag types.Tag) bool { return aws.ToString(tag.Key) == extractTag }) {
-			validName = validDockerPrefix
+			validName = secretname.ValidPrefix
 		}
 		if !validSegments(name) || !validName(docker) {
 			slog.WarnContext(ctx, "Skipping AWS secret with unsupported name", "aws.name", name, "docker.name", docker)
@@ -88,9 +89,18 @@ func (p *Provider) addPage(ctx context.Context, sources map[string]source, entri
 	return nil
 }
 
+type origin struct{ name, field string }
+
+func nameCollisionError(docker string, a, b origin) error {
+	if a.name == b.name {
+		return fmt.Errorf("AWS secret %q fields %q and %q map to the same Docker secret %q", a.name, a.field, b.field, docker)
+	}
+	return fmt.Errorf("AWS secrets %q and %q map to the same Docker secret %q", a.name, b.name, docker)
+}
+
 func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[string]contracts.Secret, error) {
 	secrets := make(map[string]contracts.Secret)
-	names := make(map[string]string)
+	names := make(map[string]origin)
 	fields := make(map[sourceID][]string)
 	for _, src := range sources {
 		doc := &document{client: p.client, source: src}
@@ -111,14 +121,15 @@ func (p *Provider) expand(ctx context.Context, sources map[string]source) (map[s
 			if src.selection.all && !validField(field) {
 				return nil, fmt.Errorf("AWS secret %q has invalid JSON field %q", src.name, field)
 			}
-			if field != "" && !validDockerName(docker) {
+			if field != "" && !secretname.Valid(docker) {
 				return nil, fmt.Errorf("AWS secret %q field %q maps to invalid Docker secret %q", src.name, field, docker)
 			}
 			key := strings.ToLower(docker)
+			currentOrigin := origin{name: src.name, field: field}
 			if previous, exists := names[key]; exists {
-				return nil, fmt.Errorf("AWS secrets %q and %q map to the same Docker secret %q", previous, src.name, docker)
+				return nil, nameCollisionError(docker, previous, currentOrigin)
 			}
-			names[key] = src.name
+			names[key] = currentOrigin
 			secrets[secret.Path] = secret
 		}
 	}

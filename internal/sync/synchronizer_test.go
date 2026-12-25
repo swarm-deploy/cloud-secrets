@@ -3,9 +3,9 @@ package sync
 import (
 	"context"
 	"os"
-	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -776,31 +776,40 @@ func TestStagedVersionIndex(t *testing.T) {
 	}
 }
 
-func TestResumeFieldCaseChange(t *testing.T) {
+func TestResumeStagedVersion(t *testing.T) {
 	t.Parallel()
 	const oldName, newName = "db-password", "db-Password"
-	for _, stagedName := range []string{oldName, newName} {
-		t.Run(stagedName, func(t *testing.T) {
+	for _, tt := range []struct {
+		name, stagedName, stagedPath string
+		managed, reuse               bool
+	}{
+		{"previous key casing", oldName, "db", true, false},
+		{"matching version", newName, "db", true, true},
+		{"same name from another source", newName, "prod/db", true, false},
+		{"same name unmanaged", newName, "db", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 			docker := engine.NewMockClient(ctrl)
 			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "case_change"})
 			s := NewSynchronizer(docker, contracts.NewMockProvider(ctrl), group.Secrets, false, secretname.FolderDelimiterDash)
 			staged := engine.ExistingSecretVersion{
-				ID: "staged", Name: stagedName + "-v2", LogicalPath: stagedName,
-				ExternalPath: "db", ExternalID: "v2", Managed: true,
+				ID: "staged", Name: tt.stagedName + "-v2", LogicalPath: tt.stagedName,
+				ExternalPath: tt.stagedPath, ExternalID: "v2", Managed: tt.managed,
 			}
 			parent := &engine.ExistingSecret{ID: "old", Path: oldName, Managed: true,
 				Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "v1"}, staged}}
 			wantRemoved := parent.Versions[:1]
-			if stagedName == oldName {
+			if !tt.reuse {
 				wantRemoved = parent.Versions
 				docker.EXPECT().CreateSecretVersion(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 					func(_ context.Context, source engine.ExistingSecret, version engine.CreatingSecretVersion) (
 						engine.CreatedSecretVersion, error,
 					) {
 						require.Equal(t, newName, source.Path)
-						require.False(t, strings.EqualFold(staged.Name, version.Path))
+						require.NoError(t, uuid.Validate(version.Path))
+						require.Equal(t, "v2", version.ExternalID)
 						require.Equal(t, []byte("new"), version.Value)
 						return engine.CreatedSecretVersion{ID: "new", Name: version.Path}, nil
 					})

@@ -59,3 +59,14 @@ func TestGenerate(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateInvalidVersionID(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{":1", "/1", "+1", "-", "_", "."} {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			versionID := strings.Repeat("a", 31) + suffix
+			assert.NoError(t, uuid.Validate(Generate("db", FolderDelimiterDash, versionID)))
+		})
+	}
+}

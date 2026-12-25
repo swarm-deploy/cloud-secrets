@@ -256,6 +256,21 @@ func TestAllRejectsInvalidFields(t *testing.T) {
 	}
 }
 
+func TestAllReportsConflictingFields(t *testing.T) {
+	t.Parallel()
+	p, client := testProvider(t)
+	client.EXPECT().ListSecrets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&secretsmanager.ListSecretsOutput{
+		SecretList: []types.SecretListEntry{testEntry(testName, "@all")},
+	}, nil)
+	client.EXPECT().GetSecretValue(gomock.Any(), gomock.Any()).Return(testGet(`{"password":"first","Password":"second"}`), nil)
+	list, err := p.ListSecrets(t.Context())
+	require.ErrorContains(t, err, testName)
+	assert.ErrorContains(t, err, `"password"`)
+	assert.ErrorContains(t, err, `"Password"`)
+	assert.ErrorContains(t, err, `Docker secret "postgres-password"`)
+	assert.Nil(t, list)
+}
+
 func TestListSkipsSecretsWithoutCurrentVersion(t *testing.T) {
 	t.Parallel()
 	p, client := testProvider(t)
