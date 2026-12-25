@@ -23,7 +23,7 @@ type Client interface {
 	RemoveSecret(ctx context.Context, id string) error
 	// CreateSecret creates a logical Swarm secret.
 	CreateSecret(ctx context.Context, spec CreatingSecret) error
-	// MapSecrets loads logical secrets and all their versions keyed by logical path.
+	// MapSecrets indexes secrets by lowercase logical path and preserves the Docker name in Path.
 	MapSecrets(ctx context.Context) (map[string]*ExistingSecret, error)
 	// ListServices loads all Swarm services.
 	ListServices(ctx context.Context) ([]swarm.Service, error)
@@ -82,6 +82,8 @@ type ExistingSecretVersion struct {
 	ID string
 	// Name is the actual Docker name, including any generated version suffix.
 	Name string
+	// LogicalPath preserves the target name, including its case, during rotation.
+	LogicalPath string
 	// ExternalPath identifies the provider object for this version.
 	ExternalPath string
 	// Managed indicates that cloud-secrets created this version.

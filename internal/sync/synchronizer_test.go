@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,8 +30,8 @@ func TestSynchronizer_Sync(t *testing.T) {
 				engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{}, nil)
 				engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{}, nil)
 				secret := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "version-1"}
+				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("payload-1"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-1"), nil)
 				engineClient.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
 					Path:              "prod-db-password",
 					Value:             []byte("payload-1"),
@@ -54,11 +55,11 @@ func TestSynchronizer_Sync(t *testing.T) {
 					},
 				}, nil)
 				other := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "2"}
+				other.GetPayload = func(context.Context) ([]byte, error) { return []byte("value"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
 					path:       {Path: path, FullPath: path, VersionID: "1", Labels: map[string]string{"type": "secret"}},
 					other.Path: other,
 				}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), other).Return([]byte("value"), nil)
 				docker.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{
 					Path: "prod-db-password", ExternalPath: other.FullPath, ExternalVersionID: "2", Value: []byte("value"),
 				})
@@ -76,11 +77,11 @@ func TestSynchronizer_Sync(t *testing.T) {
 				docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{
 					name: {ID: "old", Path: name, Managed: true, Versions: []engine.ExistingSecretVersion{
 						{ID: "old", Name: name, Managed: true, ExternalID: "1"},
-						{ID: "staged", Name: name + "-2", Managed: true, ExternalID: "2"},
+						{ID: "staged", Name: name + "-2", LogicalPath: name, Managed: true, ExternalID: "2"},
 					}},
 				}, nil)
+				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("value"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{path: secret}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("value"), nil)
 				provider.EXPECT().Definition().Return(contracts.ProviderDefinition{LegacyEmptyExternalPath: true})
 				switched := newService("id", "api", engine.NewSecretRef("password", name+"-2", "staged"))
 				gomock.InOrder(
@@ -124,8 +125,8 @@ func TestSynchronizer_Sync(t *testing.T) {
 					"prod-db-password": &existingSecret,
 				}, nil)
 				secret := contracts.Secret{Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "version-2"}
+				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("payload-2"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(
 					gomock.Any(),
 					existingSecret,
@@ -192,8 +193,8 @@ func TestSynchronizer_Sync(t *testing.T) {
 					"users-service-db-dsn": &existingSecret,
 				}, nil)
 				secret := contracts.Secret{Path: "users/service/db/dsn", FullPath: "users/service/db/dsn", VersionID: "version-2"}
+				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("payload-2"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(gomock.Any(), existingSecret, engine.CreatingSecretVersion{
 					Path: "users-service-db-dsn-version-2", ExternalID: "version-2", Value: []byte("payload-2"),
 				}).Return(engine.CreatedSecretVersion{ID: "new-version-secret-id", Name: "users-service-db-dsn-version-2"}, nil)
@@ -258,8 +259,8 @@ func TestSynchronizer_Sync(t *testing.T) {
 					"test": &existingSecret,
 				}, nil)
 				secret := contracts.Secret{Path: "test", FullPath: "test", VersionID: "version-2"}
+				secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("payload-2"), nil }
 				provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{secret.Path: secret}, nil)
-				provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("payload-2"), nil)
 				engineClient.EXPECT().CreateSecretVersion(gomock.Any(), existingSecret, engine.CreatingSecretVersion{
 					Path: "test-version-2", ExternalID: "version-2", Value: []byte("payload-2"),
 				}).Return(engine.CreatedSecretVersion{ID: "new-version-secret-id", Name: "test-version-2"}, nil)
@@ -748,6 +749,7 @@ func TestVaultNameCollisionReportsBothPaths(t *testing.T) {
 func TestStagedVersionIndex(t *testing.T) {
 	t.Parallel()
 	const path = "prod/db/password"
+	const name = "prod-db-password"
 	for _, tt := range []struct {
 		name, parentPath, stagedPath string
 		legacy                       bool
@@ -767,9 +769,56 @@ func TestStagedVersionIndex(t *testing.T) {
 			s := Synchronizer{secretProvider: provider}
 			parent := &engine.ExistingSecret{ID: "parent", ExternalPath: tt.parentPath, Versions: []engine.ExistingSecretVersion{
 				{ID: "parent", Managed: true, ExternalID: "2", ExternalPath: tt.parentPath},
-				{ID: "staged", Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
+				{ID: "staged", LogicalPath: name, Managed: true, ExternalID: "2", ExternalPath: tt.stagedPath},
 			}}
-			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}))
+			assert.Equal(t, tt.want, s.stagedVersionIndex(parent, contracts.Secret{FullPath: path, VersionID: "2"}, name))
+		})
+	}
+}
+
+func TestResumeStagedVersion(t *testing.T) {
+	t.Parallel()
+	const oldName, newName = "db-password", "db-Password"
+	for _, tt := range []struct {
+		name, stagedName, stagedPath string
+		managed, reuse               bool
+	}{
+		{"previous key casing", oldName, "db", true, false},
+		{"matching version", newName, "db", true, true},
+		{"same name from another source", newName, "prod/db", true, false},
+		{"same name unmanaged", newName, "db", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			docker := engine.NewMockClient(ctrl)
+			group := metrics.NewGroup(metrics.CreateGroupParams{Namespace: "case_change"})
+			s := NewSynchronizer(docker, contracts.NewMockProvider(ctrl), group.Secrets, false, secretname.FolderDelimiterDash)
+			staged := engine.ExistingSecretVersion{
+				ID: "staged", Name: tt.stagedName + "-v2", LogicalPath: tt.stagedName,
+				ExternalPath: tt.stagedPath, ExternalID: "v2", Managed: tt.managed,
+			}
+			parent := &engine.ExistingSecret{ID: "old", Path: oldName, Managed: true,
+				Versions: []engine.ExistingSecretVersion{{ID: "old", ExternalID: "v1"}, staged}}
+			wantRemoved := parent.Versions[:1]
+			if !tt.reuse {
+				wantRemoved = parent.Versions
+				docker.EXPECT().CreateSecretVersion(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ context.Context, source engine.ExistingSecret, version engine.CreatingSecretVersion) (
+						engine.CreatedSecretVersion, error,
+					) {
+						require.Equal(t, newName, source.Path)
+						require.NoError(t, uuid.Validate(version.Path))
+						require.Equal(t, "v2", version.ExternalID)
+						require.Equal(t, []byte("new"), version.Value)
+						return engine.CreatedSecretVersion{ID: "new", Name: version.Path}, nil
+					})
+			}
+			secret := contracts.Secret{Path: newName, FullPath: "db", VersionID: "v2"}
+			payload := &syncPayload{}
+			require.NoError(t, s.createUpdatedSecretVersion(t.Context(), payload, secret, parent, newName, []byte("new")))
+			require.Len(t, payload.pendingVersionRemovals, 1)
+			assert.Equal(t, wantRemoved, payload.pendingVersionRemovals[0].Secret.Versions)
 		})
 	}
 }

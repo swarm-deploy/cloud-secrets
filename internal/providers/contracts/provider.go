@@ -20,8 +20,6 @@ type Provider interface {
 	Definition() ProviderDefinition
 	// CreateSecret creates a new secret in the configured synchronization scope.
 	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
-	// GetSecretPayload retrieves the payload for a secret returned by ListSecrets.
-	GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error)
 	// ListSecrets lists secret metadata, validating grouped payloads when required by the provider.
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
 }
@@ -31,13 +29,15 @@ type CreateSecretRequest struct {
 	Path string
 	// Value is the secret payload.
 	Value []byte
-	// Key is the Vault KV document key and must be empty for Cloud.ru.
+	// Key is the Vault KV document key and must be empty for Cloud.ru and AWS.
 	Key string
-	// Description is the Cloud.ru secret description and must be empty for Vault.
+	// Description is the Cloud.ru or AWS secret description and must be empty for Vault.
 	Description string
 }
 
 type Secret struct {
+	// GetPayload loads this secret's value for the current synchronization.
+	GetPayload func(ctx context.Context) ([]byte, error) `json:"-"`
 	// VersionID is the latest external version identifier.
 	VersionID string
 	// Path is the provider path within the synchronization scope.

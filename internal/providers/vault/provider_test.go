@@ -181,12 +181,13 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 
 	secrets, err := provider.ListSecrets(context.Background())
 	require.NoError(t, err)
+	secret := secrets["prod/db/password"]
+	payload, err := secret.GetPayload(context.Background())
+	secret.GetPayload = nil
 	assert.Equal(t, contracts.Secret{
 		Path: "prod/db/password", FullPath: "prod/db/password", VersionID: "1",
 		Labels: map[string]string{"type": "secret"},
-	}, secrets["prod/db/password"])
-
-	payload, err := provider.GetSecretPayload(context.Background(), contracts.Secret{Path: "prod/db/password"})
+	}, secret)
 	require.NoError(t, err)
 	assert.Equal(t, sha256.Sum256([]byte("sensitive")), sha256.Sum256(payload))
 }

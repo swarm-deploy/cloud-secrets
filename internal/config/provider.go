@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/swarm-deploy/cloud-secrets/internal/providers/aws"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/cloudru"
 	"github.com/swarm-deploy/cloud-secrets/internal/providers/vault"
 )
@@ -12,6 +13,8 @@ import (
 type ProviderName string
 
 const (
+	// ProviderNameAWS selects AWS Secrets Manager.
+	ProviderNameAWS ProviderName = "aws"
 	// ProviderNameCloudRU selects Cloud.ru Secret Manager backend.
 	ProviderNameCloudRU ProviderName = "cloudru"
 	// ProviderNameVault selects HashiCorp Vault backend.
@@ -31,32 +34,38 @@ func (t *ProviderName) UnmarshalText(text []byte) error {
 
 func (t ProviderName) Validate() error {
 	switch t {
-	case ProviderNameCloudRU:
-		return nil
-	case ProviderNameVault:
+	case ProviderNameAWS, ProviderNameCloudRU, ProviderNameVault:
 		return nil
 	default:
 		return fmt.Errorf(
-			"unsupported CS_PROVIDER=%q, supported values: %q, %q",
+			"unsupported CS_PROVIDER=%q, supported values: %q, %q, %q",
 			t,
 			ProviderNameCloudRU,
 			ProviderNameVault,
+			ProviderNameAWS,
 		)
 	}
 }
 
 func loadProviderConfig(cfg *Config) error {
 	switch cfg.CloudSecrets.Provider {
+	case ProviderNameAWS:
+		cfg.AWS = &aws.Config{FolderDelimiter: cfg.CloudSecrets.SecretNameFolderDelimiter}
+		if err := env.ParseWithOptions(cfg.AWS, env.Options{Prefix: "AWS_"}); err != nil {
+			return fmt.Errorf("parse AWS config: %w", err)
+		}
+		return cfg.AWS.Validate()
 	case ProviderNameCloudRU:
 		return loadProviderCloudruConfig(cfg)
 	case ProviderNameVault:
 		return loadProviderVaultConfig(cfg)
 	default:
 		return fmt.Errorf(
-			"unsupported CS_PROVIDER=%q, supported values: %q, %q",
+			"unsupported CS_PROVIDER=%q, supported values: %q, %q, %q",
 			cfg.CloudSecrets.Provider,
 			ProviderNameCloudRU,
 			ProviderNameVault,
+			ProviderNameAWS,
 		)
 	}
 }

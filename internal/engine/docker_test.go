@@ -70,8 +70,8 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
             {"ID":"temporary","UpdatedAt":"2026-01-02T00:00:00Z","Spec":{"Name":"generated-name",
                 "Labels":{"type":"certificate","logical_path":"certs-web","external_path":"certificate-manager/id",
                 "external_version_id":"id-2","cloud-secrets.secret.managed":"true"}}},
-            {"ID":"parent","UpdatedAt":"2026-01-01T00:00:00Z","Spec":{"Name":"certs-web",
-                "Labels":{"type":"certificate","logical_path":"certs-web","external_path":"certificate-manager/id",
+            {"ID":"parent","UpdatedAt":"2026-01-01T00:00:00Z","Spec":{"Name":"certs-Web",
+                "Labels":{"type":"certificate","logical_path":"certs-Web","external_path":"certificate-manager/id",
                 "external_version_id":"id-1","cloud-secrets.secret.managed":"true"}}}
         ]`))
 		assert.NoError(t, err)
@@ -86,8 +86,10 @@ func TestMapSecretsInterruptedRotation(t *testing.T) {
 	require.NotNil(t, secret)
 	require.Len(t, secret.Versions, 2)
 	assert.Equal(t, "parent", secret.ID)
+	assert.Equal(t, "certs-Web", secret.Path)
 	latest := secret.LatestVersion()
 	assert.Equal(t, "temporary", latest.ID)
+	assert.Equal(t, "certs-web", latest.LogicalPath)
 	assert.Equal(t, "certificate", latest.Type)
 	assert.Equal(t, "generated-name", latest.Name)
 	assert.True(t, latest.Managed)

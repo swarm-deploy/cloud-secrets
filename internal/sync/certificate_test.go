@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -49,7 +50,8 @@ func TestCertificateRotation(t *testing.T) {
 				Versions: []engine.ExistingSecretVersion{{
 					ID: "old", Type: "certificate", ExternalID: "cert-id-1", ExternalPath: oldPath, Managed: true,
 				}}}
-			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
+			staged := engine.ExistingSecretVersion{ID: "temporary", Type: "certificate", Name: temporaryName,
+				LogicalPath: path, ExternalID: versionID, ExternalPath: externalPath, Managed: true}
 			if tt.resume {
 				staged.Name = "084b93db-c007-4801-901b-8227d44f357c"
 				parent.Versions = append(parent.Versions, staged)
@@ -63,8 +65,10 @@ func TestCertificateRotation(t *testing.T) {
 			}
 			docker.EXPECT().ListServices(gomock.Any()).Return(services, nil)
 			docker.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{path: &parent}, nil)
+			secret := external[path]
+			secret.GetPayload = func(context.Context) ([]byte, error) { return bundle, tt.payloadErr }
+			external[path] = secret
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(external, nil)
-			provider.EXPECT().GetSecretPayload(gomock.Any(), external[path]).Return(bundle, tt.payloadErr)
 			if tt.payloadErr != nil {
 				_, err := s.Sync(t.Context())
 				require.ErrorIs(t, err, tt.payloadErr)
@@ -115,8 +119,8 @@ func TestCertificateLabelsOnInitialCreation(t *testing.T) {
 	engineClient.EXPECT().ListServices(gomock.Any()).Return([]swarm.Service{}, nil)
 	engineClient.EXPECT().MapSecrets(gomock.Any()).Return(map[string]*engine.ExistingSecret{}, nil)
 	secret := contracts.Secret{Path: path, FullPath: "external", VersionID: "cert-id-1", Labels: labels}
+	secret.GetPayload = func(context.Context) ([]byte, error) { return []byte("PEM"), nil }
 	provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{path: secret}, nil)
-	provider.EXPECT().GetSecretPayload(gomock.Any(), secret).Return([]byte("PEM"), nil)
 	engineClient.EXPECT().CreateSecret(gomock.Any(), engine.CreatingSecret{Path: path, ExternalPath: "external",
 		ExternalVersionID: "cert-id-1", Value: []byte("PEM"), Labels: labels}).Return(nil)
 	s := NewSynchronizer(engineClient, provider, metrics.NewGroup(metrics.CreateGroupParams{Namespace: "certificate_test"}).Secrets, false, secretname.FolderDelimiterDash)
@@ -176,9 +180,9 @@ func TestSecretTypeChange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			provider := contracts.NewMockProvider(gomock.NewController(t))
-			path := "certs/web"
+			path, name := "certs/Web", "certs-Web"
 			if tt.incoming == "certificate" {
-				path = "certs-web"
+				path, name = "certs-web", "certs-web"
 			}
 			provider.EXPECT().ListSecrets(gomock.Any()).Return(map[string]contracts.Secret{
 				path: {Path: path, Labels: map[string]string{"type": tt.incoming}},
@@ -189,7 +193,7 @@ func TestSecretTypeChange(t *testing.T) {
 			}}
 			err := s.loadExternalState(t.Context(), payload)
 			if tt.wantErr {
-				require.ErrorContains(t, err, "certs-web")
+				require.ErrorContains(t, err, name)
 				assert.ErrorContains(t, err, "type")
 				assert.Nil(t, payload.externalSecrets)
 				return

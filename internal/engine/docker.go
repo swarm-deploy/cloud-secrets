@@ -146,7 +146,7 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 		}
 
 		version := existingVersion(ctx, secret)
-		secretsMap[path] = &ExistingSecret{
+		secretsMap[strings.ToLower(path)] = &ExistingSecret{
 			ID:            secret.ID,
 			Path:          path,
 			ExternalPath:  version.ExternalPath,
@@ -163,7 +163,7 @@ func (c *DockerClient) MapSecrets(ctx context.Context) (map[string]*ExistingSecr
 			continue
 		}
 
-		parent, ok := secretsMap[path]
+		parent, ok := secretsMap[strings.ToLower(path)]
 		if !ok {
 			slog.WarnContext(ctx, "[engine] no found secret for version", slog.String("path", path))
 			continue
@@ -189,6 +189,7 @@ func existingVersion(ctx context.Context, secret swarm.Secret) ExistingSecretVer
 	return ExistingSecretVersion{
 		ID:           secret.ID,
 		Name:         secret.Spec.Name,
+		LogicalPath:  meta.LogicalPath,
 		Type:         string(meta.Type),
 		Managed:      meta.Managed,
 		ExternalPath: meta.ExternalPath,

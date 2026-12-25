@@ -58,6 +58,29 @@ go test -count=1 -v -run '^TestCloudRU' ./e2e
 The tests create, rotate and delete a secret and a certificate in Cloud.ru.
 Set `CS_E2E=1` on a Swarm manager to also check creation, unchanged sync and rotation in Docker.
 
+### AWS end-to-end tests
+
+Use a disposable single-node Swarm and a dedicated AWS test account in `eu-north-1`.
+Configure the `cloud-secrets-e2e` shared profile with a test principal of the same name.
+Set `AWS_SHARED_CREDENTIALS_FILE` to the credentials file and `CS_AWS_E2E_ACCOUNT_FILE`
+to a file containing the expected account ID. Set `DOCKER_HOST` to the isolated manager
+and `CS_AWS_E2E_SWARM_NODE` to its node ID. The test checks the account and Swarm identity
+before writing. Set `CS_AWS_E2E_ARN_LEDGER` to a new private file outside the repository
+for independent cleanup verification. The test also creates a private companion file
+with the suffix `.names` for interrupted creates. In addition to the [sync and gRPC permissions](./docs/usage_aws.md#steps),
+the test needs `secretsmanager:DescribeSecret`, `secretsmanager:TagResource`, `secretsmanager:PutSecretValue`,
+`secretsmanager:UpdateSecretVersionStage`, `secretsmanager:DeleteSecret` and
+`secretsmanager:RestoreSecret` under `cloud-secrets-e2e/*`. The test uses STS to
+verify the account. Start with no managed secrets in Swarm because cleanup applies
+to the entire cluster.
+
+```bash
+AWS_PROFILE=cloud-secrets-e2e CS_AWS_E2E=1 CS_AWS_E2E_ARN_LEDGER=/private/path/new-ledger go test -timeout=40m -count=1 -v -run '^TestAWSLive$' ./e2e
+```
+
+The test creates synthetic resources under a unique `cloud-secrets-e2e/<run-id>/` prefix
+and irreversibly deletes them by their original ARNs. The normal CI run skips this test.
+
 ## Pull Requests
 
 Please keep pull requests focused on a single logical change.
@@ -82,26 +105,32 @@ type Provider interface {
 	Definition() ProviderDefinition
 	// CreateSecret creates a new secret in the configured synchronization scope.
 	CreateSecret(ctx context.Context, req CreateSecretRequest) (Secret, error)
-	// GetSecretPayload retrieves the payload for a secret returned by ListSecrets.
-	GetSecretPayload(ctx context.Context, secret Secret) ([]byte, error)
-	// ListSecrets lists secret metadata without loading payload.
+	// ListSecrets returns metadata and per-secret loaders.
 	ListSecrets(ctx context.Context) (map[string]Secret, error)
 }
 
 type Secret struct {
+	// GetPayload loads this secret's value for the current synchronization.
+	GetPayload func(ctx context.Context) ([]byte, error) `json:"-"`
 	// VersionID is the latest external version identifier.
 	VersionID string
 	// Path is the provider path within the synchronization scope.
 	Path string
 	// FullPath is the full secret path in external storage.
 	FullPath string
+	// Description is the external description.
+	Description string
+	// Labels contains provider metadata for Docker.
+	Labels map[string]string
 	// WebURL points to the secret in the provider management UI and is populated only on creation.
 	WebURL string
 }
 
 type ProviderDefinition struct {
+	// Name identifies the provider.
 	Name string
-	URL  string
+	// Links provides documentation and management links.
+	Links Links
 }
 ```
 
@@ -111,7 +140,9 @@ When adding a provider:
 - add and validate provider-specific configuration;
 - register the provider in `internal/config/provider.go`;
 - wire provider creation in `internal/providers/factory.go`;
-- avoid loading secret payloads during `ListSecrets`;
+- attach a loader to every listed secret and use the context passed to the loader;
+- leave the loader nil on creation and defer value reads unless field discovery requires them;
+- keep payloads within one listing and exclude them from logs and labels;
 - provide a stable `VersionID` that changes when the external secret changes;
 - never log secret payloads or credentials;
 - add unit tests;

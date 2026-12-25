@@ -174,6 +174,10 @@ func (s *cloudRUSource) ListSecrets(ctx context.Context) (map[string]contracts.S
 	if secret.Path != s.name || secret.FullPath != s.fullPath || secret.Labels["type"] != s.kind {
 		return nil, fmt.Errorf("unexpected source for test %s %q", s.kind, s.name)
 	}
+	load := secret.GetPayload
+	secret.GetPayload = func(ctx context.Context) ([]byte, error) {
+		return s.checkPayload(ctx, secret.VersionID, load)
+	}
 	return map[string]contracts.Secret{s.name: secret}, nil
 }
 
@@ -196,9 +200,9 @@ func (s *cloudRUSource) waitVersion(t *testing.T, ctx context.Context, version s
 	}
 }
 
-func (s *cloudRUSource) GetSecretPayload(ctx context.Context, secret contracts.Secret) ([]byte, error) {
+func (s *cloudRUSource) checkPayload(ctx context.Context, version string, load func(context.Context) ([]byte, error)) ([]byte, error) {
 	s.reads++
-	payload, err := s.Provider.GetSecretPayload(ctx, secret)
+	payload, err := load(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +215,7 @@ func (s *cloudRUSource) GetSecretPayload(ctx context.Context, secret contracts.S
 		got = pair.Certificate[0]
 	}
 	if !bytes.Equal(s.expected, got) {
-		return nil, fmt.Errorf("unexpected %s payload for version %s", s.kind, secret.VersionID)
+		return nil, fmt.Errorf("unexpected %s payload for version %s", s.kind, version)
 	}
 	s.digest = sha256.Sum256(payload)
 	return payload, nil
@@ -220,7 +224,7 @@ func (s *cloudRUSource) GetSecretPayload(ctx context.Context, secret contracts.S
 func (s *cloudRUSource) checkInitialSync(t *testing.T, ctx context.Context, first contracts.Secret) *sync.Synchronizer {
 	t.Helper()
 	if os.Getenv("CS_E2E") != "1" {
-		_, err := s.GetSecretPayload(ctx, first)
+		_, err := first.GetPayload(ctx)
 		require.NoError(t, err)
 		return nil
 	}
@@ -240,7 +244,7 @@ func (s *cloudRUSource) checkRotation(t *testing.T, ctx context.Context, swarm *
 	t.Helper()
 	reads := s.reads
 	if swarm == nil {
-		_, err := s.GetSecretPayload(ctx, next)
+		_, err := next.GetPayload(ctx)
 		require.NoError(t, err)
 	} else {
 		result, err := swarm.Sync(ctx)

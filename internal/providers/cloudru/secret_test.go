@@ -221,7 +221,7 @@ func TestProvider_CreatedSecretUsesExistingReadAndListPaths(t *testing.T) {
 	assert.Equal(t, "api/db/password", secrets["prod/apps/api/db/password"].Path)
 	assert.Empty(t, secrets["prod/apps/api/db/password"].WebURL)
 
-	payload, err := provider.GetSecretPayload(context.Background(), secrets["prod/apps/api/db/password"])
+	payload, err := secrets["prod/apps/api/db/password"].GetPayload(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, sha256.Sum256([]byte("sensitive")), sha256.Sum256(payload))
 }
